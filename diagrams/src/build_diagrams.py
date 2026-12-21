@@ -340,13 +340,13 @@ def architecture(t):
         out.append(arrow(xs[i] + w, y + h / 2, xs[i + 1], y + h / 2))
 
     y2 = 476
-    out.append(box(xs[3], y2, w, 82, "Wasm backend", ["experimental, import-free", "cross-checked against Rust"]))
+    out.append(box(xs[3], y2, w, 100, "Wasm backends", ["experimental, import-free", "in process or a macOS worker", "cross-checked against Rust"]))
     out.append(f'<line x1="{xs[3] + w / 2}" y1="{y + h}" x2="{xs[3] + w / 2}" y2="{y2}" stroke="{t["ink2"]}" stroke-width="1.4"/>')
-    out.append(box(xs[1], y2, w * 2 + 32, 82, "Open: outside the current guarantee",
+    out.append(box(xs[1], y2, w * 2 + 32, 100, "Open: outside the current guarantee",
                    ["network isolation and recipient authentication", "timing, hostile hosts, storage rollback"], style="dotted"))
-    out.append(T(56, 604, "Solid: in the repository today. Dotted: open, not claimed today. Both layers check authority, budgets and"
+    out.append(T(56, 612, "Solid: in the repository today. Dotted: open, not claimed today. Both layers check authority, budgets and"
                  " preservation; the finite model also checks weighted lift.", 14, t["ink2"], SANS))
-    out.append(T(56, 628, "Use synthetic data with the local runtime: it stores inputs and messages in plaintext.", 14, t["ink2"], SANS))
+    out.append(T(56, 636, "Use synthetic data with the local runtime: it stores inputs and messages in plaintext.", 14, t["ink2"], SANS))
     return "".join(out)
 
 
@@ -359,5 +359,5 @@ if __name__ == "__main__":
          "Building and shift each preserve the team; pooled they reveal it.")
     save("release", 1200, 590, release, "The release judgment",
          "A proposal is checked against every scope before a single commit.")
-    save("architecture", 1200, 660, architecture, "Raspel architecture",
+    save("architecture", 1200, 670, architecture, "Raspel architecture",
          "The Python finite reference model and the Rust compiler, symbolic checker and local runtime.")
