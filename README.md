@@ -19,6 +19,8 @@
   <a href="paper/whitepaper/raspel.pdf">Whitepaper</a>
   &nbsp;·&nbsp;
   <a href="examples">Examples</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/sponsors/gloamlabs">Sponsor</a>
 </p>
 
 <br>
@@ -182,6 +184,10 @@ The [foundations paper](output/pdf/foundations.pdf), *Disclosure as a computatio
 </picture>
 
 [raspel.org](https://raspel.org) and [raspel.dev](https://raspel.dev) are built from this repository. The website lives in [site](site). The visual identity and its sources are described in [DESIGN.md](DESIGN.md).
+
+## Support Raspel
+
+Raspel is free and open source under the MIT License. If it's useful to you, you can fund its development through [GitHub Sponsors](https://github.com/sponsors/gloamlabs).
 
 ## License
 
