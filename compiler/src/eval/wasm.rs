@@ -159,6 +159,19 @@ fn module<'a>(
         order,
         ..Atoms::default()
     };
+    // Floor division, min and max read an operand twice, so it must sit in
+    // a local unless it is an immediate that can be pushed again.
+    let reread: std::collections::BTreeSet<usize> = program
+        .code
+        .iter()
+        .enumerate()
+        .filter(|&(id, _)| uses[id] != 0)
+        .flat_map(|(_, inst)| match inst.op.as_str() {
+            "/" => vec![numbers[inst.args[0]]],
+            "min" | "max" => inst.args.iter().map(|&a| numbers[a]).collect(),
+            _ => vec![],
+        })
+        .collect();
     for (id, inst) in program.code.iter().enumerate() {
         if uses[id] == 0 {
             continue;
@@ -178,7 +191,7 @@ fn module<'a>(
                 Ty::Text => atoms.intern(&raw[1..raw.len() - 1]) < 64,
                 Ty::Int => raw.parse::<i64>().is_ok_and(|n| (-64..64).contains(&n)),
             });
-        if uses[id] > 1 && !small {
+        if (uses[id] > 1 || reread.contains(&id)) && !small {
             shared.push(id);
         }
     }
@@ -419,6 +432,46 @@ fn emit(
                 Ty::Text => atoms.encode(Value::Text(&raw[1..raw.len() - 1]))?,
             };
             body.instruction(&I::I64Const(literal));
+        } else if matches!(inst.op.as_str(), "/" | "min" | "max") {
+            let operand = |arg: usize| -> Result<I<'static>> {
+                let arg = numbers[arg];
+                if let Some(local) = locals[arg] {
+                    return Ok(I::LocalGet(local));
+                }
+                let raw = program.code[arg]
+                    .op
+                    .strip_prefix("const ")
+                    .ok_or("arithmetic operand must be a local or literal")?;
+                Ok(I::I64Const(
+                    raw.parse().map_err(|_| "invalid integer literal")?,
+                ))
+            };
+            let (a, b) = (operand(inst.args[0])?, operand(inst.args[1])?);
+            let sequence = if inst.op == "/" {
+                // Truncating quotient minus one when the remainder is negative.
+                vec![
+                    a.clone(),
+                    b.clone(),
+                    I::I64DivS,
+                    a,
+                    b,
+                    I::I64RemS,
+                    I::I64Const(0),
+                    I::I64LtS,
+                    I::I64ExtendI32U,
+                    I::I64Sub,
+                ]
+            } else {
+                let test = if inst.op == "min" {
+                    I::I64LtS
+                } else {
+                    I::I64GtS
+                };
+                vec![a.clone(), b.clone(), a, b, test, I::Select]
+            };
+            for op in &sequence {
+                body.instruction(op);
+            }
         } else if !ready {
             work.push((id, true, wanted));
             if let Some((_, [a, b])) = boolean_join(program, id, numbers, reversed) {
@@ -445,6 +498,9 @@ fn emit(
         } else {
             let op = match reversed.get(&id).copied().unwrap_or(&inst.op) {
                 "!" => I::I64Eqz,
+                "+" => I::I64Add,
+                "-" => I::I64Sub,
+                "*" => I::I64Mul,
                 op => comparison(op)?,
             };
             body.instruction(&op);
@@ -513,6 +569,11 @@ fn audit(bytes: &[u8]) -> Result<()> {
                         | Op::I32Or
                         | Op::I64And
                         | Op::I64Or
+                        | Op::I64Add
+                        | Op::I64Sub
+                        | Op::I64Mul
+                        | Op::I64DivS
+                        | Op::I64RemS
                         | Op::End => {}
                         _ => return Err("forbidden Wasm instruction".into()),
                     }

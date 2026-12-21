@@ -27,6 +27,8 @@ fn expr(i: &Inst) -> String {
     match i.op.as_str() {
         "select" => format!("if {} {{ {} }} else {{ {} }}", arg(0), arg(1), arg(2)),
         "!" => format!("!{}", arg(0)),
+        "/" => format!("{}.div_euclid({})", arg(0), arg(1)),
+        "min" | "max" => format!("{}.{}({})", arg(0), i.op, arg(1)),
         op => format!("{} {op} {}", arg(0), arg(1)),
     }
 }
@@ -116,6 +118,12 @@ pub fn check_public_predicate(program: &Program, policy: &Policy) -> Result<()> 
         if program.code[id].ty == Ty::Text {
             return Err("public transaction inputs must be Bool or Int".into());
         }
+    }
+    if let Some(inst) = program.code.iter().find(|i| crate::is_arithmetic(&i.op)) {
+        return Err(format!(
+            "line {}: chain targets do not support arithmetic yet; build it for native or Wasm",
+            inst.at
+        ));
     }
     if !matches!(program.releases.as_slice(), [r] if r.receiver=="chain" &&
         r.enabled.is_none() && !r.emit && !r.request && r.via.is_none() && program.code[r.reg].ty==Ty::Bool)

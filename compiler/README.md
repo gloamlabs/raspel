@@ -381,13 +381,17 @@ declaration::= "input" name ":" type ";"
 parameter  ::= name ":" type
 binding    ::= "let" name "=" expr ";"
 type       ::= "Bool" | "Int" | "Text"
-expr       ::= literal | name | name "(" expr ("," expr)* ")" | "(" expr ")"
+expr       ::= literal | "-" integer | name | name "(" expr ("," expr)* ")" | "(" expr ")"
              | "!" expr | expr operator expr
              | "if" expr "{" expr "}" "else" "{" expr "}"
 operator   ::= "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">="
+             | "+" | "-" | "*" | "/"
+builtin    ::= "min" "(" expr "," expr ")" | "max" "(" expr "," expr ")"
 ```
 
-Operators above are grouped from low to high precedence as disjunction, conjunction, equality, ordering, then unary negation. Binary operators associate left. Source literals are `true`, `false`, nonnegative decimal integers within signed 64-bit range and double-quoted printable ASCII text without escapes. Use `#` for a line comment. Identifiers use ASCII letters, digits and underscores, starting with a letter or underscore.
+Operators above are grouped from low to high precedence as disjunction, conjunction, equality, ordering, addition and subtraction, multiplication and division, then unary negation. Binary operators associate left. Source literals are `true`, `false`, decimal integers within signed 64-bit range (a leading minus applies only to a literal) and double-quoted printable ASCII text without escapes.
+
+Arithmetic is on Int only and stays linear, so every disclosure query remains in linear integer arithmetic, which Z3 decides. A product needs at least one integer literal operand (`price * 3`, not `price * qty`). A quotient needs a positive integer literal divisor and rounds toward negative infinity (`-7 / 2` is `-4`). `min` and `max` take two Int arguments; a user function with the same name takes precedence. See [sums and differences](../docs/arithmetic.md) for the overflow rule and a payroll example. Use `#` for a line comment. Identifiers use ASCII letters, digits and underscores, starting with a letter or underscore.
 
 In finite mode an input name must match a view in the model. A Bool input uses `true` or `false`. Int accepts signed 64-bit decimal values with an optional leading minus. Text retains each model token verbatim. Functions take one or more typed arguments, are pure and may call earlier functions. They do not recurse or capture top-level values. A body may introduce sequential local bindings before the final expression. Each binding can use parameters and previous locals. Duplicate names and trailing commas are errors. A program has at least one reveal or request, or exactly one Boolean emit as its sole release. Emit requires a datagram grant and is unavailable in the finite simulator. Potential messages have a fixed order and recipient. Their delivery may depend on earlier answers. There are no loops or arbitrary host calls in this fragment.
 

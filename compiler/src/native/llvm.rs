@@ -354,6 +354,38 @@ fn emit(
                 writeln!(ir, "  %r{r} = {op} i64 %r{a}, %r{}", arg(1)).unwrap();
             }
             "select" => choices.emit(ir, r, a),
+            "+" | "-" | "*" => {
+                let op = match inst.op.as_str() {
+                    "+" => "add",
+                    "-" => "sub",
+                    _ => "mul",
+                };
+                writeln!(ir, "  %r{r} = {op} i64 %r{a}, %r{}", arg(1)).unwrap();
+            }
+            "/" => {
+                // Floor division by a positive literal: truncate, then step
+                // down once when the remainder is negative.
+                let k = arg(1);
+                writeln!(
+                    ir,
+                    "  %q{r} = sdiv i64 %r{a}, %r{k}
+  %m{r} = srem i64 %r{a}, %r{k}
+  %n{r} = icmp slt i64 %m{r}, 0
+  %d{r} = zext i1 %n{r} to i64
+  %r{r} = sub i64 %q{r}, %d{r}"
+                )
+                .unwrap();
+            }
+            "min" | "max" => {
+                let pred = if inst.op == "min" { "slt" } else { "sgt" };
+                let b = arg(1);
+                writeln!(
+                    ir,
+                    "  %c{r} = icmp {pred} i64 %r{a}, %r{b}
+  %r{r} = select i1 %c{r}, i64 %r{a}, i64 %r{b}"
+                )
+                .unwrap();
+            }
             op => {
                 let pred = match op {
                     "==" => "eq",

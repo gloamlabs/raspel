@@ -1,0 +1,6 @@
+input ada: Int;
+input ben: Int;
+input new_hire: Int;
+# March: two staff. April: the same two salaries plus a new hire.
+reveal ada + ben to accountant;
+reveal ada + ben + new_hire to accountant;

@@ -22,6 +22,8 @@ pub struct Scope {
     pub target: Option<usize>,
     parent: Option<usize>,
     pub budget: u32,
+    // No cardinality cap. Authority, preservation and retain still apply.
+    pub unlimited: bool,
     pub datagram_limit: Option<u32>,
     pub known: Vec<usize>,
     pub allowed: Vec<usize>,
@@ -186,6 +188,7 @@ pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
         code: std::mem::take(&mut graph.code),
         ..Block::default()
     };
+    let first = b.code.len();
     while p.peek() != "<end>" {
         let op = p.take();
         match op.text.as_str() {
@@ -259,10 +262,14 @@ pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
                 }
                 p.expect("budget")?;
                 let k = p.take();
-                let budget = k
-                    .text
-                    .parse::<u32>()
-                    .map_err(|_| k.error("expected a nonnegative integer budget"))?;
+                let unlimited = k.text == "unlimited";
+                let budget = if unlimited {
+                    u32::MAX
+                } else {
+                    k.text.parse::<u32>().map_err(|_| {
+                        k.error("expected a nonnegative integer budget or unlimited")
+                    })?
+                };
                 let datagram_limit = if op.text == "capability" && p.peek() == "datagram" {
                     p.take();
                     let n = p.take();
@@ -283,6 +290,7 @@ pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
                     target,
                     parent,
                     budget,
+                    unlimited,
                     ..Scope::default()
                 });
             }
@@ -338,6 +346,7 @@ pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
             policy.scopes[i].known.extend(known);
         }
     }
+    crate::check_linear(&b.code[first..])?;
     graph.code = b.code;
     Ok(policy)
 }

@@ -1,0 +1,9 @@
+input ada: Int;
+input ben: Int;
+input new_hire: Int;
+observer accountant budget unlimited;
+allow accountant ada + ben;
+allow accountant ada + ben + new_hire;
+retain accountant 2 values of ada;
+retain accountant 2 values of ben;
+retain accountant 2 values of new_hire;

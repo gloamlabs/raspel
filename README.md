@@ -170,6 +170,7 @@ Start with the [online guides](https://raspel.org/docs/) or run a [use case](doc
 | Guide | [Compiler guide](compiler/README.md) | Prove, build, check sessions and run the local runtime with raspelc. |
 | Guide | [Solana and EVM](docs/chain-targets.md) | Compile public predicates, checked arithmetic and state transitions. See the [Gloam examples](examples/gloam/README.md). |
 | Guide | [Minimum support](docs/minimum-support.md) | Keep at least a specified number of secret values possible. |
+| Guide | [Sums and differences](docs/arithmetic.md) | Linear integer arithmetic in private expressions, proven free of overflow. |
 | Guide | [Changing data](docs/changing-data.md) | Track what earlier answers reveal as the underlying data changes. |
 | Guide | [Wallet examples](docs/bounded-memory.md) | Check changing [Solana](examples/solana/README.md) and [Zcash](examples/zcash/README.md) allocations locally. |
 | Guide | [Finite checker](docs/checker.md) | The Python reference model: worlds, views, budgets and weighted lift. |

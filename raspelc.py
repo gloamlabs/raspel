@@ -16,6 +16,13 @@ from raspel import Model
 MANIFEST = Path(__file__).resolve().parent / "compiler/Cargo.toml"
 OPS = {"==": operator.eq, "!=": operator.ne, ">": operator.gt, "<": operator.lt,
        ">=": operator.ge, "<=": operator.le, "&&": operator.and_, "||": operator.or_}
+# Linear integer arithmetic. The front end only admits a literal factor and a
+# positive literal divisor; division rounds toward negative infinity.
+ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul,
+              "/": operator.floordiv, "min": min, "max": max}
+RUST_ARITHMETIC = {"/": "{a}.div_euclid({b})", "min": "{a}.min({b})",
+                   "max": "{a}.max({b})"}
+I64 = range(-(2**63), 2**63)
 
 
 @dataclass
@@ -96,6 +103,16 @@ def lower(ir, model):
             elif op == "!":
                 values = tuple(not a for a in args[0])
                 expr = "!" + names[0]
+            elif op in ARITHMETIC:
+                values = tuple(ARITHMETIC[op](a, b) for a, b in zip(*args))
+                # Every register is computed in every world, so a world that
+                # leaves the signed 64-bit range anywhere is outside the model.
+                for world, v in zip(model.worlds, values):
+                    if v not in I64:
+                        raise ValueError(f"line {where}: '{op}' leaves the signed 64-bit "
+                                         f"range in world {world}")
+                template = RUST_ARITHMETIC.get(op, "{a} " + op + " {b}")
+                expr = template.format(a=names[0], b=names[1])
             else:
                 values = tuple(OPS[op](a, b) for a, b in zip(*args))
                 expr = f"{names[0]} {op} {names[1]}"

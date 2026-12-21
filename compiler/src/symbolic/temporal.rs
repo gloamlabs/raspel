@@ -16,6 +16,7 @@ fn admitted<'a>(program: &'a Program, policy: &'a Policy) -> Problem<'a> {
 // supports. The caller supplies just the new, unproved target obligations,
 // but with the complete baseline and retained transcript of each scope.
 pub(crate) fn check_advance(program: &Program, policy: &Policy) -> Result<bool> {
+    super::check_overflow(&program.code, &policy.inputs, &policy.assumptions, 0)?;
     let problem = admitted(program, policy);
     let values = Values::new(program);
     for s in &policy.scopes {
@@ -36,6 +37,7 @@ pub(crate) fn check_extension(
     if prior.len() != policy.scopes.len() {
         return Err("scope history length mismatch".into());
     }
+    super::check_overflow(&program.code, &policy.inputs, &policy.assumptions, 0)?;
     let problem = admitted(program, policy);
     let values = Values::new(program);
     let mut checks = Vec::new();

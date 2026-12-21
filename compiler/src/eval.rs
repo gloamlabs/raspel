@@ -94,6 +94,12 @@ pub(crate) fn eval<'a>(inst: &'a Inst, regs: &[Value<'a>]) -> Result<Value<'a>> 
         "||" => Bool(arg(0).boolean()? || arg(1).boolean()?),
         "==" => Bool(arg(0) == arg(1)),
         "!=" => Bool(arg(0) != arg(1)),
+        op if crate::is_arithmetic(op) => {
+            let (Int(a), Int(b)) = (arg(0), arg(1)) else {
+                return Err("expected integer arithmetic".into());
+            };
+            Int(arithmetic(op, a, b)?)
+        }
         op => {
             let (Int(a), Int(b)) = (arg(0), arg(1)) else {
                 return Err("expected integer comparison".into());
@@ -107,6 +113,23 @@ pub(crate) fn eval<'a>(inst: &'a Inst, regs: &[Value<'a>]) -> Result<Value<'a>> 
             })
         }
     })
+}
+
+// The compiler proves every arithmetic node stays in range on the declared
+// domain. Checked operations still refuse rather than wrap, for inputs that
+// fail an assumption whose own test contains arithmetic.
+pub(crate) fn arithmetic(op: &str, a: i64, b: i64) -> Result<i64> {
+    let value = match op {
+        "+" => a.checked_add(b),
+        "-" => a.checked_sub(b),
+        "*" => a.checked_mul(b),
+        "/" if b > 0 => a.checked_div_euclid(b),
+        "/" => None,
+        "min" => Some(a.min(b)),
+        "max" => Some(a.max(b)),
+        _ => return Err("unknown runtime instruction".into()),
+    };
+    value.ok_or_else(|| "integer arithmetic outside the 64-bit range".into())
 }
 
 // Input validation at initialization cannot publish messages.
@@ -304,6 +327,128 @@ mod tests {
             assert!(fast(bad).is_err());
         }
         Ok(())
+    }
+
+    // A small deterministic generator keeps the differential test free of
+    // new dependencies and reproducible from its seed.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        fn range(&mut self, lo: i64, hi: i64) -> i64 {
+            lo + self.below((hi - lo + 1) as u64) as i64
+        }
+    }
+
+    // Source text and its exact value in i128 with floor division.
+    fn arithmetic_case(
+        g: &mut Lcg,
+        depth: u32,
+        inputs: &[i64; 3],
+        fits: &mut bool,
+    ) -> (String, i128) {
+        let (text, value) = arithmetic_node(g, depth, inputs, fits);
+        *fits &= i64::try_from(value).is_ok();
+        (text, value)
+    }
+
+    // Every node is evaluated eagerly, including both arms of a choice.
+    fn arithmetic_node(
+        g: &mut Lcg,
+        depth: u32,
+        inputs: &[i64; 3],
+        fits: &mut bool,
+    ) -> (String, i128) {
+        let names = ["a", "b", "c"];
+        if depth == 0 || g.below(4) == 0 {
+            return if g.below(2) == 0 {
+                let i = g.below(3) as usize;
+                (names[i].into(), i128::from(inputs[i]))
+            } else {
+                let k = g.range(-1000, 1000);
+                (format!("({k})").replace("(-", "(0 - "), i128::from(k))
+            };
+        }
+        let (x, vx) = arithmetic_case(g, depth - 1, inputs, fits);
+        match g.below(7) {
+            0 | 1 => {
+                let (y, vy) = arithmetic_case(g, depth - 1, inputs, fits);
+                if g.below(2) == 0 {
+                    (format!("({x} + {y})"), vx + vy)
+                } else {
+                    (format!("({x} - {y})"), vx - vy)
+                }
+            }
+            2 => {
+                let k = g.range(-50, 50);
+                (format!("({x} * {k})"), vx * i128::from(k))
+            }
+            3 => {
+                let k = g.range(1, 50);
+                (format!("({x} / {k})"), vx.div_euclid(i128::from(k)))
+            }
+            4 | 5 => {
+                let (y, vy) = arithmetic_case(g, depth - 1, inputs, fits);
+                if g.below(2) == 0 {
+                    (format!("min({x}, {y})"), vx.min(vy))
+                } else {
+                    (format!("max({x}, {y})"), vx.max(vy))
+                }
+            }
+            _ => {
+                let (y, vy) = arithmetic_case(g, depth - 1, inputs, fits);
+                (format!("if {x} > {y} {{ {x} }} else {{ {y} }}"), vx.max(vy))
+            }
+        }
+    }
+
+    #[test]
+    fn arithmetic_agrees_across_rust_and_wasm_and_refuses_out_of_range_results() {
+        let decl = "input a: Int; input b: Int; input c: Int;";
+        let policy = format!("{decl} observer r budget unlimited;");
+        let mut g = Lcg(0x5eed_2026_1221);
+        let mut checked = 0;
+        let mut refused = 0;
+        for _ in 0..3000 {
+            let magnitude = [10, 1_000_000, 1 << 40, i64::MAX][g.below(4) as usize];
+            let inputs =
+                [0; 3].map(|_| g.range(-magnitude.min(i64::MAX / 2), magnitude.min(i64::MAX / 2)));
+            let mut fits = true;
+            let mut fork = Lcg(g.next() | 1);
+            let (expr, exact) = arithmetic_case(&mut fork, 4, &inputs, &mut fits);
+            let src = format!("{decl} reveal {expr} to r;");
+            let input = format!("{}\n{}\n{}\n", inputs[0], inputs[1], inputs[2]);
+            let (mut graph, mut contract) = policy::parse(&policy).unwrap();
+            contract
+                .link(&mut graph, parser(&src).unwrap().program().unwrap())
+                .unwrap();
+            let rust = execute(&graph, &contract, &input, Backend::Rust);
+            if fits {
+                let expected = format!("{exact}\n");
+                assert_eq!(
+                    rust.as_ref().map(|m| m["r"].clone()),
+                    Ok(expected.clone()),
+                    "{src} {input}"
+                );
+                let wasm = execute(&graph, &contract, &input, Backend::Wasm).unwrap();
+                assert_eq!(wasm["r"], expected, "{src} {input}");
+                checked += 1;
+            } else {
+                assert!(rust.is_err(), "{src} {input}");
+                refused += 1;
+            }
+        }
+        assert!(
+            checked > 2000 && refused > 10,
+            "checked {checked}, refused {refused}"
+        );
     }
 
     #[test]

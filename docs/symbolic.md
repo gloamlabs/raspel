@@ -44,6 +44,8 @@ The construction is an instance of [self-composition](https://www-sop.inria.fr/e
 
 ## 3. A k-bit budget is a cardinality assertion
 
+A scope declared with `budget unlimited` skips this check. Authority, preservation and minimum support still apply. This suits exact numeric permissions, whose width no small budget can hold; see [sums and differences](arithmetic.md).
+
 For every baseline value b, at most $2^k$ distinct traces may occur. Write $N=2^k+1$. Violation requires N feasible inputs with equal baselines and pairwise distinct outputs.
 
 $$

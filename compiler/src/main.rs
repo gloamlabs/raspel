@@ -88,6 +88,44 @@ fn lex(source: &str) -> Result<Vec<Token>> {
     Ok(out)
 }
 
+const ADDITIVE: u8 = 5;
+const MULTIPLICATIVE: u8 = 6;
+const UNARY: u8 = 7;
+
+// Arithmetic stays linear so every query remains in a decidable theory:
+// a product needs a literal factor and a quotient a positive literal divisor.
+fn literal_int(code: &[Inst], id: usize) -> Option<i64> {
+    code[id].op.strip_prefix("const ")?.parse().ok()
+}
+
+fn check_linear(code: &[Inst]) -> Result<()> {
+    for inst in code {
+        let [a, b] = *inst.args.as_slice() else {
+            continue;
+        };
+        match inst.op.as_str() {
+            "*" if literal_int(code, a).is_none() && literal_int(code, b).is_none() => {
+                return Err(format!(
+                    "{}:1: '*' needs a literal operand; multiplying two values that can vary is unsupported",
+                    inst.at
+                ));
+            }
+            "/" if !literal_int(code, b).is_some_and(|k| k > 0) => {
+                return Err(format!(
+                    "{}:1: '/' needs a positive integer literal divisor",
+                    inst.at
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_arithmetic(op: &str) -> bool {
+    matches!(op, "+" | "-" | "*" | "/" | "min" | "max")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Ty {
     Bool,
@@ -289,7 +327,7 @@ impl Parser {
             return Err(t.error("expression nesting exceeds 128"));
         }
         let line = t.line;
-        let mut left = match t.text.as_str() {
+        let left = match t.text.as_str() {
             "true" | "false" => b.emit(line, Ty::Bool, &format!("const {}", t.text), vec![]),
             "(" => {
                 let v = self.expr(b, 0, depth + 1)?;
@@ -297,7 +335,7 @@ impl Parser {
                 v
             }
             "!" => {
-                let v = self.expr(b, 5, depth + 1)?;
+                let v = self.expr(b, UNARY, depth + 1)?;
                 require(&t, v.ty, Ty::Bool)?;
                 b.emit(line, Ty::Bool, "!", vec![v.id])
             }
@@ -313,6 +351,18 @@ impl Parser {
                 self.expect("}")?;
                 require(&t, z.ty, a.ty)?;
                 b.emit(line, a.ty, "select", vec![g.id, a.id, z.id])
+            }
+            "-" => {
+                let digits = self.take();
+                if !digits.text.as_bytes()[0].is_ascii_digit() {
+                    return Err(
+                        t.error("unary minus applies only to integer literals; write 0 - x")
+                    );
+                }
+                let n = format!("-{}", digits.text)
+                    .parse::<i64>()
+                    .map_err(|_| digits.error("integer out of range"))?;
+                b.emit(line, Ty::Int, &format!("const {n}"), vec![])
             }
             s if s.starts_with('"') => b.emit(line, Ty::Text, &format!("const {s}"), vec![]),
             s if s.as_bytes()[0].is_ascii_digit() => {
@@ -335,6 +385,18 @@ impl Parser {
                     }
                 }
                 self.expect(")")?;
+                if !self.funcs.contains_key(name) && matches!(name, "min" | "max") {
+                    let [(_, x), (_, y)] = actual.as_slice() else {
+                        return Err(t.error(&format!(
+                            "'{name}' expects 2 arguments, found {}",
+                            actual.len()
+                        )));
+                    };
+                    require(&t, x.ty, Ty::Int)?;
+                    require(&t, y.ty, Ty::Int)?;
+                    let value = b.emit(line, Ty::Int, name, vec![x.id, y.id]);
+                    return self.operators(b, value, min, depth);
+                }
                 let f = self.funcs.get(name).ok_or_else(|| {
                     t.error(&format!(
                         "unknown function '{name}' (forward calls and recursion are unsupported)"
@@ -381,12 +443,20 @@ impl Parser {
                 .get(name)
                 .ok_or_else(|| t.error(&format!("unknown value '{name}'")))?,
         };
+        self.operators(b, left, min, depth)
+    }
+
+    // Binary operators by precedence climbing, all left-associative.
+    // Arithmetic yields Int; every other operator yields Bool.
+    fn operators(&mut self, b: &mut Block, mut left: Reg, min: u8, depth: usize) -> Result<Reg> {
         loop {
             let prec = match self.peek() {
                 "||" => 1,
                 "&&" => 2,
                 "==" | "!=" => 3,
                 ">=" | "<=" | ">" | "<" => 4,
+                "+" | "-" => ADDITIVE,
+                "*" | "/" => MULTIPLICATIVE,
                 _ => break,
             };
             if prec < min {
@@ -394,14 +464,15 @@ impl Parser {
             }
             let op = self.take();
             let right = self.expr(b, prec + 1, depth + 1)?;
-            let needed = match prec {
-                1 | 2 => Ty::Bool,
-                3 => left.ty,
-                _ => Ty::Int,
+            let (needed, result) = match prec {
+                1 | 2 => (Ty::Bool, Ty::Bool),
+                3 => (left.ty, Ty::Bool),
+                4 => (Ty::Int, Ty::Bool),
+                _ => (Ty::Int, Ty::Int),
             };
             require(&op, left.ty, needed)?;
             require(&op, right.ty, needed)?;
-            left = b.emit(op.line, Ty::Bool, &op.text, vec![left.id, right.id]);
+            left = b.emit(op.line, result, &op.text, vec![left.id, right.id]);
         }
         Ok(left)
     }
@@ -554,6 +625,7 @@ impl Parser {
         if releases.is_empty() {
             return Err("1:1: program needs at least one reveal, request or emit".into());
         }
+        check_linear(&main.code)?;
         Ok(Program {
             code: main.code,
             releases,

@@ -4,6 +4,8 @@
 mod history_tests;
 mod minimum;
 mod order;
+mod overflow;
+pub(crate) use overflow::check_overflow;
 mod support;
 mod temporal;
 pub(crate) use temporal::{check_advance, check_extension};
@@ -45,11 +47,21 @@ fn reg(w: usize, r: usize) -> String {
 }
 fn term(op: &str, a: impl Fn(usize) -> String) -> String {
     if let Some(s) = op.strip_prefix("const ") {
-        return s.to_owned(); // Only canonical numbers, booleans and unescaped ASCII strings.
+        // Only canonical numbers, booleans and unescaped ASCII strings.
+        // SMT-LIB writes a negative integer as a negation.
+        return match s.strip_prefix('-') {
+            Some(magnitude) if magnitude.bytes().all(|c| c.is_ascii_digit()) => {
+                format!("(- {magnitude})")
+            }
+            _ => s.to_owned(),
+        };
     }
     match op {
         "select" => format!("(ite {} {} {})", a(0), a(1), a(2)),
         "!" => format!("(not {})", a(0)),
+        "/" => format!("(div {} {})", a(0), a(1)),
+        "min" => format!("(ite (<= {0} {1}) {0} {1})", a(0), a(1)),
+        "max" => format!("(ite (>= {0} {1}) {0} {1})", a(0), a(1)),
         op => {
             let op = match op {
                 "==" => "=",
@@ -687,7 +699,9 @@ impl Problem<'_> {
         let projected = std::cell::OnceCell::new();
         let projection =
             || projected.get_or_init(|| values.tuples(self.program, &s.known, &s.trace));
-        let method = if bound <= s.budget.into() {
+        let method = if s.unlimited {
+            "no budget cap".to_string()
+        } else if bound <= s.budget.into() {
             format!("static bound <= {bound} bits")
         } else {
             let Some(copies) = 1usize
@@ -777,6 +791,9 @@ pub(crate) fn total_transition(
     base: (&Program, &Policy),
     pair: (&Program, &Policy),
 ) -> Result<bool> {
+    for (program, policy) in [base, pair] {
+        check_overflow(&program.code, &policy.inputs, &policy.assumptions, 0)?;
+    }
     let initial = Problem {
         program: base.0,
         policy: base.1,
@@ -803,6 +820,9 @@ pub(crate) fn total_transition(
 }
 
 pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool) -> Result<bool> {
+    if !math_int {
+        check_overflow(&program.code, &policy.inputs, &policy.assumptions, 0)?;
+    }
     let problem = Problem {
         verbose,
         program,
@@ -924,6 +944,9 @@ pub fn refines_history(
     measure: bool,
     verbose: bool,
 ) -> Result<bool> {
+    if !math_int {
+        check_overflow(&program.code, &policy.inputs, &policy.assumptions, 0)?;
+    }
     let problem = Problem {
         verbose,
         program,
