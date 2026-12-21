@@ -4,11 +4,15 @@ export interface DocEntry {
   file: string;
   title: string;
   note?: string;
+  /** Number of the design note this page supplements; such pages carry no number of their own. */
+  supplement?: string;
   summary: string;
   group: "Guides" | "Design notes";
 }
 
 export const DOCS: DocEntry[] = [
+  { slug: "alpha", file: "docs/alpha.md", title: "Developer alpha", group: "Guides",
+    summary: "Build the Rust compiler, compile a program and check what two apps learn across runs." },
   { slug: "compiler", file: "compiler/README.md", title: "Compiler guide", group: "Guides",
     summary: "Prove, build, check sessions and run the local runtime with raspelc." },
   { slug: "checker", file: "docs/checker.md", title: "Finite checker", group: "Guides",
@@ -23,6 +27,8 @@ export const DOCS: DocEntry[] = [
     summary: "Follow-up questions, guards, stopping and silence." },
   { slug: "runtime", file: "docs/runtime.md", note: "05", title: "Runtime enforcement", group: "Design notes",
     summary: "Prepare, commit and read verified releases on fixed inputs." },
+  { slug: "persistent-specialization", file: "docs/persistent-specialization.md", supplement: "05", title: "Persistent specialization", group: "Design notes",
+    summary: "Reuse proven disclosure history across runs in the Rust runtime." },
   { slug: "capabilities", file: "docs/capabilities.md", note: "06", title: "Capabilities", group: "Design notes",
     summary: "Grants, parent budgets, confinement and revocation." },
   { slug: "wasm", file: "docs/wasm.md", note: "07", title: "WebAssembly evaluation", group: "Design notes",
@@ -33,6 +39,15 @@ export const DOCS: DocEntry[] = [
     summary: "Disclosure budgets and attempt limits for physical actions." },
   { slug: "native", file: "docs/native.md", note: "10", title: "Native compilation", group: "Design notes",
     summary: "LLVM objects, and optimizations proved to keep every answer." },
+  { slug: "known-guards", file: "docs/known-guards.md", supplement: "10", title: "Known guards", group: "Design notes",
+    summary: "Specialize native release paths only when every scope already knows the guard." },
 ];
+
+/** The number shown beside a doc in lists. */
+export const listLabel = (d: DocEntry) => d.note ?? (d.supplement ? "" : "Guide");
+
+/** The line above a doc's title. */
+export const kicker = (d: DocEntry) =>
+  d.note ? `Design note ${d.note}` : d.supplement ? `Supplement to design note ${d.supplement}` : "Guide";
 
 export const REPO = "https://github.com/gloamlabs/raspel";

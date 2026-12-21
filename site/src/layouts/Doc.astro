@@ -3,7 +3,7 @@ import "katex/dist/katex.min.css";
 import Base from "./Base.astro";
 import Icon from "../components/Icon.astro";
 import FileIcon from "../components/FileIcon.astro";
-import { DOCS, REPO, type DocEntry } from "../lib/docs";
+import { DOCS, REPO, kicker, type DocEntry } from "../lib/docs";
 interface Props { doc: DocEntry; headings: { depth: number; slug: string; text: string }[] }
 const { doc, headings } = Astro.props;
 const toc = headings.filter((h) => h.depth === 2);
@@ -35,7 +35,7 @@ const groups = ["Guides", "Design notes"] as const;
     </aside>
     <article class="doc">
       <header class="doc-head">
-        <p class="doc-kicker">{doc.note ? `Design note ${doc.note}` : "Guide"}</p>
+        <p class="doc-kicker">{kicker(doc)}</p>
         <h1>{doc.title}</h1>
         <p class="lede">{doc.summary}</p>
         <a class="doc-source" href={`${REPO}/blob/main/${doc.file}`}><FileIcon file={doc.file} />{doc.file}<Icon name="external" size={14} /></a>

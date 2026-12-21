@@ -1,7 +1,7 @@
 ---
 import Base from "../../layouts/Base.astro";
 import Icon from "../../components/Icon.astro";
-import { DOCS, REPO } from "../../lib/docs";
+import { DOCS, REPO, listLabel } from "../../lib/docs";
 const groups = [
   { name: "Guides", items: DOCS.filter((d) => d.group === "Guides") },
   { name: "Design notes, in order", items: DOCS.filter((d) => d.group === "Design notes") },
@@ -11,7 +11,7 @@ const groups = [
   <section class="page-hero">
     <div class="wrap">
       <h1>Docs</h1>
-      <p class="lede">Rendered from <a href={`${REPO}/tree/main/docs`}>docs/</a> in the repository at build time. Start with the compiler guide, then read the notes in order.</p>
+      <p class="lede">Rendered from <a href={`${REPO}/tree/main/docs`}>docs/</a> in the repository at build time. Start with the developer alpha, then read the notes in order.</p>
     </div>
   </section>
   <section class="docs-index">
@@ -22,7 +22,7 @@ const groups = [
           <ul class="doc-rows">
             {g.items.map((d) => (
               <li><a href={`/docs/${d.slug}/`}>
-                <span class="dr-n">{d.note ?? "Guide"}</span>
+                <span class="dr-n">{listLabel(d)}</span>
                 <span class="dr-t">{d.title}</span>
                 <span class="dr-d">{d.summary}</span>
                 <Icon name="arrow" />

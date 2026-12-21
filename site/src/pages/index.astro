@@ -6,7 +6,7 @@ import Shell from "../components/Shell.astro";
 import FileIcon from "../components/FileIcon.astro";
 import Icon from "../components/Icon.astro";
 import paper from "../data/paper.json";
-import { DOCS, REPO } from "../lib/docs";
+import { DOCS, REPO, listLabel } from "../lib/docs";
 import policy from "../../../examples/capabilities/checkout.rpl?raw";
 
 // Margin notes on the policy, anchored to the lines they describe.
@@ -101,7 +101,7 @@ const featured = ["compiler", "symbolic", "persistent", "adaptive", "capabilitie
           <h3 class="panel-title">Guides and design notes, rendered from the repository.</h3>
           <ul class="panel-list">
             {featured.map((d) => (
-              <li><a class="pl-row" href={`/docs/${d.slug}/`}><span class="pl-n">{d.note ?? "Guide"}</span><span class="pl-t">{d.title}</span><Icon name="arrow" size={14} /></a></li>
+              <li><a class="pl-row" href={`/docs/${d.slug}/`}><span class="pl-n">{listLabel(d)}</span><span class="pl-t">{d.title}</span><Icon name="arrow" size={14} /></a></li>
             ))}
           </ul>
           <a class="panel-go" href="/docs/">All docs<Icon name="arrow" /></a>

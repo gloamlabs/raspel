@@ -140,7 +140,7 @@ Fetch the locked compiler dependencies once with `cargo fetch --locked --manifes
 
 ## Documentation
 
-Start with the compiler guide, then read the design notes in order. Every note is also published, with Raspel code coloured, at [raspel.org/docs](https://raspel.org/docs/).
+Start with the developer alpha, then read the design notes in order. Every note is also published, with Raspel code coloured, at [raspel.org/docs](https://raspel.org/docs/).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/docs-dark.webp">
@@ -149,6 +149,7 @@ Start with the compiler guide, then read the design notes in order. Every note i
 
 | | Read | What it covers |
 | --- | --- | --- |
+| Guide | [Developer alpha](docs/alpha.md) | Build the Rust compiler, compile a program and check what two apps learn across runs. |
 | Guide | [Compiler guide](compiler/README.md) | Prove, build, check sessions and run the local runtime with raspelc. |
 | Guide | [Finite checker](docs/checker.md) | The Python reference model: worlds, views, budgets and weighted lift. |
 | 01 | [Type and effect calculus](docs/type-effects.md) | How a type system can summarize what a program reveals. |
@@ -156,6 +157,7 @@ Start with the compiler guide, then read the design notes in order. Every note i
 | 03 | [Persistent disclosure](docs/persistent.md) | Histories across runs, and when a step can be safely forgotten. |
 | 04 | [Adaptive disclosure](docs/adaptive.md) | Follow-up questions, guards, stopping and silence. |
 | 05 | [Runtime enforcement](docs/runtime.md) | Prepare, commit and read verified releases on fixed inputs. |
+| | [Persistent specialization](docs/persistent-specialization.md) | Reuse proven disclosure history across runs in the Rust runtime. |
 | 06 | [Capabilities](docs/capabilities.md) | Grants, parent budgets, confinement and revocation. |
 | 07 | [WebAssembly evaluation](docs/wasm.md) | An import-free Wasm backend cross-checked against Rust. |
 | 08 | [Process isolation](docs/process-isolation.md) | Wasm validation and execution in one-shot macOS workers. |
