@@ -101,8 +101,14 @@ fn solve(script: &str) -> Result<String> {
     // Drain solver output concurrently even if a malformed query produces many errors.
     // Z3's incremental (push/pop) solver can answer `unknown` on small
     // quantifier-free String queries that its non-incremental solver decides
-    // at once. Use the non-incremental core for every check.
-    let input = format!("(set-option :combined_solver.ignore_solver1 true)\n{script}").into_bytes();
+    // at once. Use the non-incremental core only for scripts with Text
+    // values: on quantified integer queries it is slower and can time out.
+    let input = if script.contains("String") {
+        format!("(set-option :combined_solver.ignore_solver1 true)\n{script}")
+    } else {
+        script.to_owned()
+    }
+    .into_bytes();
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     writer
