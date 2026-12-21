@@ -121,15 +121,52 @@ pub fn deliver(
     bound: super::capability::BoundProgram,
     inputs: &str,
     backend: Backend,
+    guard: Option<super::symbolic::SharedGuard>,
 ) -> Result<Mail> {
     let (graph, contract) = bound.into_parts();
+    if let Some(proof) = guard {
+        if backend != Backend::Rust || graph.releases.iter().any(|r| r.emit) {
+            return Err("invalid specialized backend or effect".into());
+        }
+        return evaluate(&graph, &contract, inputs, backend, Some(proof));
+    }
     execute(&graph, &contract, inputs, backend)
 }
 
 fn execute(program: &Program, policy: &Policy, inputs: &str, backend: Backend) -> Result<Mail> {
+    evaluate(program, policy, inputs, backend, None)
+}
+
+fn evaluate(
+    program: &Program,
+    policy: &Policy,
+    inputs: &str,
+    backend: Backend,
+    guard: Option<super::symbolic::SharedGuard>,
+) -> Result<Mail> {
+    // Rebind by slot position. Linked history and the fresh evaluator do
+    // not share register IDs. All policy inputs precede program code.
+    let tag = guard
+        .map(|_| {
+            program
+                .releases
+                .first()
+                .and_then(|e| e.enabled)
+                .ok_or("missing shared guard")
+        })
+        .transpose()?;
+    let cut = tag.map_or(program.code.len(), |g| {
+        policy
+            .inputs
+            .iter()
+            .chain(&policy.assumptions)
+            .copied()
+            .fold(g, usize::max)
+            + 1
+    });
     let mut fields = inputs.lines();
-    let mut regs = Vec::with_capacity(program.code.len());
-    for (idx, inst) in program.code.iter().enumerate() {
+    let mut regs = Vec::with_capacity(cut);
+    for (idx, inst) in program.code[..cut].iter().enumerate() {
         let value = if inst.op.starts_with("input ") {
             let field = fields.next().ok_or("missing runtime input")?;
             Value::parse(inst.ty, field).map_err(|e| format!("input at register {idx}: {e}"))?
@@ -144,6 +181,21 @@ fn execute(program: &Program, policy: &Policy, inputs: &str, backend: Backend) -
     for &i in &policy.assumptions {
         if !regs[i].boolean()? {
             return Err("input outside the policy domain".into());
+        }
+    }
+    if let Some(g) = tag {
+        if !regs[g].boolean()? {
+            let mut mail = Mail::new();
+            for event in &program.releases {
+                mail.entry(event.receiver.clone())
+                    .or_default()
+                    .push_str("absent\n");
+            }
+            return Ok(mail);
+        }
+        regs.reserve(program.code.len() - cut);
+        for inst in &program.code[cut..] {
+            regs.push(eval(inst, &regs)?);
         }
     }
     if backend != Backend::Rust {
@@ -207,6 +259,38 @@ mod tests {
         ] {
             assert!(run(rules, src, bad).is_err());
         }
+    }
+
+    #[test]
+    fn specialized_guard_keeps_domain_checks_and_every_absence() -> Result<()> {
+        let rules = "input g: Bool; observer a budget 2; allow a g;
+            input n: Int; assume n >= 0; allow a n == 0;
+            observer b budget 1; allow b g;";
+        let seed = "input g: Bool; reveal g to a; reveal g to b;";
+        let src = r#"input n: Int; input g: Bool; reveal n == 0 to a when g;
+            reveal "absent" to b when g; reveal 0 to a when g;"#;
+        let history = crate::session::Extension::link(rules, [seed].into_iter(), Some(src))?;
+        let (mut graph, mut policy) = policy::parse(rules)?;
+        policy.link(&mut graph, parser(src)?.program()?)?;
+        let fast = |inputs: &str| {
+            let proof = history.specialize().guard.expect("known to both");
+            evaluate(&graph, &policy, inputs, Backend::Rust, Some(proof))
+        };
+        for inputs in ["false\n1\n", "true\n0\n", "true\n1\n"] {
+            assert_eq!(
+                fast(inputs)?,
+                execute(&graph, &policy, inputs, Backend::Rust)?
+            );
+        }
+        for bad in [
+            "false\n-1\n",
+            "false\n",
+            "false\nbad\n",
+            "false\n0\nextra\n",
+        ] {
+            assert!(fast(bad).is_err());
+        }
+        Ok(())
     }
 
     #[test]

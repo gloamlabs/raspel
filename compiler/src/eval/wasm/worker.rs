@@ -51,8 +51,9 @@ pub(super) fn exchange(bytes: &[u8], args: &[Val], out: &mut [Val]) -> Result<()
     if !reply.starts_with(REPLY) {
         return Err("invalid Wasm worker response".into());
     }
-    for (val, word) in out.iter_mut().zip(reply[REPLY.len()..].chunks_exact(8)) {
-        *val = Val::I64(i64::from_le_bytes(word.try_into().unwrap()));
+    let (words, _) = reply[REPLY.len()..].as_chunks::<8>();
+    for (val, &word) in out.iter_mut().zip(words) {
+        *val = Val::I64(i64::from_le_bytes(word));
     }
     Ok(())
 }
@@ -109,9 +110,10 @@ fn evaluate(frame: &[u8]) -> Result<Vec<Val>> {
         }
         return Ok(Vec::new());
     }
+    let (words, _) = words.as_chunks::<8>();
     let args: Vec<_> = words
-        .chunks_exact(8)
-        .map(|x| Val::I64(i64::from_le_bytes(x.try_into().unwrap())))
+        .iter()
+        .map(|&x| Val::I64(i64::from_le_bytes(x)))
         .collect();
     let mut out = vec![Val::I64(0); outputs];
     invoke(bytes, &args, &mut out, FUEL)?;

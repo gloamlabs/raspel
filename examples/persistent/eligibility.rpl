@@ -1,0 +1,6 @@
+input age: Int;
+input premium: Bool;
+assume age >= 0;
+observer app budget 2;
+allow app age >= 18;
+allow app premium;

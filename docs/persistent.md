@@ -1,6 +1,6 @@
 # Raspel · Persistent symbolic disclosure
 
-**Design note 03** · [Run the example](../compiler/README.md#check-multiple-programs-in-one-session) · [Single-program semantics](symbolic.md) · [Rust implementation](../compiler/src/session.rs)
+**Design note 03** · [Run the example](../compiler/README.md#check-multiple-programs-in-one-session) · [Single-program semantics](symbolic.md) · [Rust implementation](../compiler/src/session.rs) · [Persistent specialization](persistent-specialization.md)
 
 Suppose a wallet answers an application asking whether its owner is at least 18. Tomorrow a second application asks whether the same person is at least 21. Both answers are Booleans. How much can someone who sees both answers learn?
 

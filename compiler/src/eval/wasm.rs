@@ -601,7 +601,8 @@ fn compare(
     if results.len() != 2 * program.releases.len() {
         return Err("invalid Wasm result arity".into());
     }
-    for (slot, pair) in program.releases.iter().zip(results.chunks_exact(2)) {
+    let (pairs, _) = results.as_chunks::<2>();
+    for (slot, [present, value]) in program.releases.iter().zip(pairs) {
         let tag = match slot.enabled {
             Some(r) => i64::from(regs[r].boolean()?),
             None => 1,
@@ -610,7 +611,7 @@ fn compare(
         // input, including the integer zero used for absent padding.
         // Compare the expected code directly. Mail always uses host values.
         let payload = atoms.encode(regs[slot.reg])?;
-        if pair[0].i64() != Some(tag) || pair[1].i64() != Some(payload) {
+        if present.i64() != Some(tag) || value.i64() != Some(payload) {
             return Err("Wasm result disagrees with reference execution".into());
         }
     }

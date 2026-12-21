@@ -71,6 +71,136 @@ class Runtime(unittest.TestCase):
         self.call("run", "repeat", PROGRAMS / "repeat.ras")
         self.assertEqual(self.call("read", "repeat", "app_a"), '"yes"\n')
 
+    def test_persistent_specialization_matches_every_snapshot_and_mailbox(self):
+        inputs = "input g: Bool; input v: Bool;"
+        policy = self.source("rules.rpl", inputs + "observer r budget 2; allow r g; allow r v;")
+        seed = self.source("seed.ras", inputs + "reveal g to r;")
+        novel = self.source("novel.ras", inputs + 'request v by r when g; reveal "ok" to r when g;')
+        derived = self.source("derived.ras", inputs + 'reveal if g { "yes" } else { "no" } to r;')
+        for guard in ("true", "false"):
+            payload = 'false\n"ok"\n' if guard == "true" else "absent\nabsent\n"
+            label = '"yes"\n' if guard == "true" else '"no"\n'
+            steps = [
+                ("seed", seed, "reused=0 guard=0", guard + "\n", None),
+                ("novel", novel, "reused=0 guard=1", payload, None),
+                ("repeat", novel, "reused=1 guard=1", payload, self.offline),
+                ("derived", derived, "reused=1 guard=0", label, self.offline),
+            ]
+            ordinary = self.root / f"ordinary-{guard}"
+            specialized = self.root / f"specialized-{guard}"
+            for directory in (ordinary, specialized):
+                self.call("init", policy, directory, data=guard + "\nfalse\n")
+            for key, source, plan, expected, env in steps:
+                with self.subTest(guard=guard, key=key):
+                    self.d = ordinary
+                    self.call("run", key, source)
+                    self.assertEqual(self.call("read", key, "r"), expected)
+                    self.d = specialized
+                    state = specialized / "state.rruntime"
+                    # Novel values require proof even when the actual guard is false.
+                    if key == "novel":
+                        before = state.read_bytes()
+                        self.call("run", key, source, "--specialize-known", code=2, env=self.offline)
+                        self.assertEqual(state.read_bytes(), before)
+                    log = self.call("run", key, source, "--specialize-known", env=env)
+                    self.assertIn("PERSISTENT | " + plan, log)
+                    self.assertEqual(self.call("read", key, "r"), expected)
+                    self.assertEqual(state.read_bytes(), (ordinary / "state.rruntime").read_bytes())
+
+    def test_persistent_idle_observer_blocks_guard_but_not_recipient_reuse(self):
+        policy = self.source("rules.rpl", "input g: Bool; observer r budget 1; allow r g;"
+                             "observer idle budget 0; coalition both r idle budget 1; allow both g;")
+        self.init(policy, "false\n")
+        self.call("run", "seed", self.source("seed.ras", "input g: Bool; reveal g to r;"))
+        derived = self.source("derived.ras", "input g: Bool; request !g by r when g;")
+        log = self.call("run", "derived", derived, "--specialize-known", env=self.offline)
+        self.assertIn("PERSISTENT | reused=1 guard=0", log)
+        self.assertEqual(self.call("read", "derived", "r"), "absent\n")
+        before = self.snapshot.read_bytes()
+        leak = self.source("leak.ras", "input g: Bool; reveal g to idle;")
+        self.call("run", "leak", leak, "--specialize-known", code=1)
+        self.assertEqual(self.snapshot.read_bytes(), before)
+
+    def test_persistent_masked_payload_and_later_slots_cannot_authorize_request(self):
+        inputs = "input g: Bool; input v: Bool;"
+        policy = self.source("rules.rpl", inputs + "observer r budget 2; allow r g; allow r v;")
+        self.init(policy, "true\ntrue\n")
+        self.call("run", "seed", self.source("seed.ras", inputs + "reveal v to r when g;"))
+        self.assertEqual(self.call("read", "seed", "r"), "true\n")
+        # The actual mail contains v, but the g=false worlds still hide it.
+        before = self.snapshot.read_bytes()
+        for tail in ("", "reveal v to r;"):
+            src = self.source("bad.ras", inputs + "request true by r when v;" + tail)
+            self.call("run", "bad", src, "--specialize-known", code=1)
+            self.assertEqual(self.snapshot.read_bytes(), before)
+        mixed = self.source("mixed.ras", inputs + "reveal !g to r when g; reveal g to r when !g;")
+        log = self.call("run", "mixed", mixed, "--specialize-known", env=self.offline)
+        self.assertIn("PERSISTENT | reused=1 guard=0", log)
+        self.assertEqual(self.call("read", "mixed", "r"), "false\nabsent\n")
+
+    def test_persistent_reuse_requires_live_grants_and_advances_generation(self):
+        coverage, loyalty = self.checkout()
+        grant = ("--grant", "coverage")
+        flag = "--specialize-known"
+        self.call("prepare", "pending", coverage, *grant)
+        before = self.snapshot.read_bytes()
+        self.call("run", "pending", coverage, flag, *grant, code=2)
+        self.call("run", "seed", coverage, flag, *grant, code=2, env=self.offline)
+        self.assertEqual(self.snapshot.read_bytes(), before)
+        self.call("commit", "pending", *grant, env=self.offline)
+
+        self.call("prepare", "prepared", coverage, *grant)
+        before = self.snapshot.read_bytes()
+        self.call("run", "again", coverage, flag, code=1, env=self.offline)
+        self.call("run", "again", coverage, flag, "--grant", "loyalty", code=1, env=self.offline)
+        self.assertEqual(self.snapshot.read_bytes(), before)
+        log = self.call("run", "again", coverage, flag, *grant, env=self.offline)
+        self.assertIn("PERSISTENT | reused=1 guard=0", log)
+        self.assertIn("stale", self.call("commit", "prepared", *grant, code=2, env=self.offline))
+        before = self.snapshot.read_bytes()
+        self.assertIn("ALREADY COMMITTED", self.call("run", "again", coverage, flag, *grant))
+        self.call("run", "loyal", loyalty, flag, "--grant", "loyalty", code=1)
+        # The merchant and parent know this exact answer, but the sibling does not.
+        swapped = self.source("swapped.ras", coverage.read_text().replace("via coverage", "via loyalty"))
+        self.call("run", "swapped", swapped, flag, "--grant", "loyalty", code=1)
+        self.assertEqual(self.snapshot.read_bytes(), before)
+
+        self.call("revoke", "checkout")
+        before = self.snapshot.read_bytes()
+        self.call("run", "revoked", coverage, flag, *grant, code=1, env=self.offline)
+        self.assertEqual(self.snapshot.read_bytes(), before)
+
+    def test_persistent_warm_proof_rechecks_concurrent_budget_spend(self):
+        inputs = "input g: Bool; input x: Bool; input y: Bool;"
+        policy = self.source("rules.rpl", inputs + "observer r budget 2;"
+                             "allow r g; allow r x; allow r y;")
+        self.init(policy, "true\ntrue\nfalse\n")
+        self.call("run", "seed", self.source("seed.ras", inputs + "reveal g to r;"))
+        self.call("prepare", "spend", self.source("spend.ras", inputs + "reveal x to r;"))
+        novel = self.source("novel.ras", inputs + "request y by r when g;")
+        with self.paused_submission("novel", novel, "--specialize-known"):
+            self.call("commit", "spend", env=self.offline, timeout=4)
+            spent = self.snapshot.read_bytes()
+        self.assertEqual(self.snapshot.read_bytes(), spent)
+        self.call("read", "novel", "r", code=2)
+
+    def test_persistent_specialization_rejects_wasm_and_external_effects(self):
+        self.call("init", "--backend", "wasm", WALLET, self.d, data="19\n")
+        self.call("run", "seed", ADULT)
+        before = self.snapshot.read_bytes()
+        self.call("run", "repeat", ADULT, "--specialize-known", code=2)
+        self.assertEqual(self.snapshot.read_bytes(), before)
+
+        self.d = self.root / "effects"
+        peer, _ = self.effect_init()
+        state = self.d / "state.rruntime"
+        before = state.read_bytes()
+        self.call("run", "notify", EFFECTS / "alarm.ras", "--specialize-known",
+                  "--grant", "alarm", code=2)
+        self.assertEqual(state.read_bytes(), before)
+        with self.assertRaises(BlockingIOError):
+            peer.recv(256)
+
     def test_prepared_source_pinned_and_generation_checked_without_solver(self):
         self.init()
         source = self.source("action.ras", ADULT.read_text())

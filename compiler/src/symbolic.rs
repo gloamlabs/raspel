@@ -1,5 +1,7 @@
 //! Translate violations of disclosure contracts into satisfiability queries.
 //! Registers describe one execution. Only symbolic input values vary per copy.
+#[cfg(test)]
+mod history_tests;
 mod order;
 mod support;
 mod tuple;
@@ -743,6 +745,61 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
         }
     );
     Ok(true)
+}
+
+/// Evidence for the first release's guard, never a register number from
+/// the linked graph. The runtime rebinds the same source in a fresh graph.
+pub(crate) struct SharedGuard(());
+
+#[derive(Default)]
+pub(crate) struct HistoryPlan {
+    pub redundant: bool,
+    pub guard: Option<SharedGuard>,
+}
+
+/// A structural sufficient condition. Each scope can reconstruct its own
+/// extension from its own original baseline and strictly committed prefix.
+/// A common execution path has the stronger obligation over *all* scopes.
+pub(crate) fn history_plan(
+    program: &Program,
+    policy: &Policy,
+    prior: &[usize],
+    start: usize,
+) -> HistoryPlan {
+    if start == 0 || start >= program.releases.len() || prior.len() != policy.scopes.len() {
+        return HistoryPlan::default();
+    }
+    let values = Values::new(program);
+    let next = &program.releases[start..];
+    let mut guard = next[0].enabled.filter(|&g| {
+        next.iter().all(|e| {
+            e.enabled
+                .is_some_and(|r| values.number(r) == values.number(g))
+        })
+    });
+    let mut redundant = true;
+    for (scope, &cut) in policy.scopes.iter().zip(prior) {
+        let (history, extension) = scope.trace.split_at(cut);
+        let known = |observed: &[usize]| {
+            Pair {
+                baseline: &scope.known,
+                given: history,
+                observed,
+            }
+            .determined(program, &values)
+        };
+        if redundant && !extension.is_empty() && !known(extension) {
+            redundant = false;
+        }
+        guard = guard.filter(|&g| known(&[g]));
+        if !redundant && guard.is_none() {
+            break;
+        }
+    }
+    HistoryPlan {
+        redundant,
+        guard: guard.map(|_| SharedGuard(())),
+    }
 }
 
 /// A proposal can be forgotten only when every observer and coalition

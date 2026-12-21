@@ -1,6 +1,6 @@
 //! Persistent symbolic analysis of a fixed sequence of deterministic programs.
 //! The session belongs to the trusted checker. It contains source, never runtime inputs.
-use super::{parser, policy, read, storage, symbolic, Result, USAGE};
+use super::{parser, policy, read, storage, symbolic, Program, Result, USAGE};
 use std::{
     fs,
     io::{self, Write},
@@ -86,14 +86,12 @@ impl History {
     }
 
     fn check(&self, proposal: Option<&str>, measure: bool) -> Result<(bool, bool)> {
-        check_sources(
+        Extension::link(
             &self.policy,
             self.retained.iter().map(String::as_str),
             proposal,
-            self.math_int,
-            measure,
-            true,
-        )
+        )?
+        .check(self.math_int, measure, true)
     }
 
     fn save(&self, dir: &Path) -> io::Result<()> {
@@ -101,44 +99,78 @@ impl History {
     }
 }
 
-// This is the shared admission predicate for analysis and live release.
-// Concrete input values never enter its queries.
-pub(super) fn check_sources<'a>(
-    rules: &str,
-    retained: impl Iterator<Item = &'a str>,
-    proposal: Option<&str>,
-    math_int: bool,
-    measure: bool,
-    verbose: bool,
-) -> Result<(bool, bool)> {
-    let (mut graph, mut contract) = policy::parse(rules)?;
-    for (i, source) in retained.enumerate() {
-        let step = parser(source)?.program()?;
-        contract
-            .link(&mut graph, step)
-            .map_err(|e| format!("history entry {}: {e}", i + 1))?;
-    }
-    let mut keep = false;
-    if let Some(source) = proposal {
-        let prior: Vec<_> = contract.scopes.iter().map(|s| s.trace.len()).collect();
-        let size = (graph.code.len(), graph.releases.len());
-        contract.link(&mut graph, parser(source)?.program()?)?;
-        keep = symbolic::refines_history(&graph, &contract, math_int, &prior, measure, verbose)?;
-        if !keep {
-            // The old trace has exactly the same equality classes in every
-            // scope. Recheck that smaller representative, even on a replay.
-            for (scope, n) in contract.scopes.iter_mut().zip(prior) {
-                scope.trace.truncate(n);
-                scope.gates.retain(|gate| gate.prefix < n);
-            }
-            graph.code.truncate(size.0);
-            graph.releases.truncate(size.1);
+// Source-only proof context. Take the cut before linking the proposal so
+// none of its own tags or payloads can become evidence for specialization.
+pub(super) struct Extension {
+    graph: Program,
+    contract: policy::Policy,
+    prior: Vec<usize>,
+    size: (usize, usize),
+}
+
+impl Extension {
+    pub(super) fn link<'a>(
+        rules: &str,
+        retained: impl Iterator<Item = &'a str>,
+        proposal: Option<&str>,
+    ) -> Result<Self> {
+        let (mut graph, mut contract) = policy::parse(rules)?;
+        for (i, source) in retained.enumerate() {
+            let step = parser(source)?.program()?;
+            contract
+                .link(&mut graph, step)
+                .map_err(|e| format!("history entry {}: {e}", i + 1))?;
         }
+        let prior = contract.scopes.iter().map(|s| s.trace.len()).collect();
+        let size = (graph.code.len(), graph.releases.len());
+        if let Some(source) = proposal {
+            contract.link(&mut graph, parser(source)?.program()?)?;
+        }
+        Ok(Self {
+            graph,
+            contract,
+            prior,
+            size,
+        })
     }
-    Ok((
-        symbolic::verify(&graph, &contract, math_int, verbose)?,
-        keep,
-    ))
+
+    // Only the live mailbox monitor has an admitted prefix bound to fixed
+    // inputs. Offline sessions always perform their ordinary recheck.
+    pub(super) fn specialize(&self) -> symbolic::HistoryPlan {
+        symbolic::history_plan(&self.graph, &self.contract, &self.prior, self.size.1)
+    }
+
+    pub(super) fn check(
+        self,
+        math_int: bool,
+        measure: bool,
+        verbose: bool,
+    ) -> Result<(bool, bool)> {
+        let Self {
+            mut graph,
+            mut contract,
+            prior,
+            size,
+        } = self;
+        let mut keep = false;
+        if graph.releases.len() > size.1 {
+            keep =
+                symbolic::refines_history(&graph, &contract, math_int, &prior, measure, verbose)?;
+            if !keep {
+                // Recheck the smaller representative, even on a replay.
+                for (scope, n) in contract.scopes.iter_mut().zip(prior) {
+                    scope.trace.truncate(n);
+                    scope.gates.retain(|gate| gate.prefix < n);
+                }
+                graph.code.truncate(size.0);
+                graph.releases.truncate(size.1);
+            }
+        }
+        Ok((
+            symbolic::verify(&graph, &contract, math_int, verbose)?,
+            keep,
+        ))
+    }
 }
 
 fn init(policy: &str, dir: &Path, math_int: bool) -> Result<bool> {

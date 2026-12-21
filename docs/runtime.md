@@ -1,6 +1,6 @@
 # Raspel · Enforcing disclosure at runtime
 
-**Design note 05** · [Run the example](../compiler/README.md#local-runtime) · [Runtime](../compiler/src/runtime.rs) · [Evaluator](../compiler/src/eval.rs) · [Integration tests](../tests/test_runtime.py)
+**Design note 05** · [Run the example](../compiler/README.md#local-runtime) · [Runtime](../compiler/src/runtime.rs) · [Evaluator](../compiler/src/eval.rs) · [Integration tests](../tests/test_runtime.py) · [Persistent specialization](persistent-specialization.md)
 
 **Every answer available to a recipient must already be charged to the same history that authorized it.** That is the central invariant of the local runtime.
 

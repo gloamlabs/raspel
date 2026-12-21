@@ -1,6 +1,6 @@
 # Specializing a disclosure with a known guard
 
-[Planner](../compiler/src/native/plan.rs) · [Knowledge check](../compiler/src/symbolic.rs) · [LLVM lowering](../compiler/src/native/llvm/known.rs) · [Benchmark](../benchmarks/native.py)
+[Planner](../compiler/src/native/plan.rs) · [Knowledge check](../compiler/src/symbolic.rs) · [LLVM lowering](../compiler/src/native/llvm/known.rs) · [Benchmark](../benchmarks/native.py) · [Persistent specialization](persistent-specialization.md)
 
 Suppose a sensor releases a record of 256 readings when a maintenance window is open. The published schedule already tells every observer whether the window is open. The readings remain private while it is closed. Can an evaluator skip the readings entirely on that path?
 

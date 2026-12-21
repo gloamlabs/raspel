@@ -1,6 +1,6 @@
 # Raspel compiler
 
-[Native backend](../docs/native.md) · [Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
+[Developer alpha](../docs/alpha.md) · [Native backend](../docs/native.md) · [Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
 
 The Rust compiler checks what each recipient can learn from a program's outputs. A separate policy defines the inputs, legal values, recipients, permitted facts and budgets. The same `.ras` source can also run against the finite reference model.
 
@@ -96,7 +96,7 @@ Run `"$c" runtime status "$d"` to confirm `committed=1`. Repeating `commit` with
 | `init [--backend rust\|wasm\|wasm-process] [--require-capabilities] [--socket NAME PATH]... POLICY NEW_DIR` | Read one input per policy declaration from stdin, in order, then EOF. Validate types and assumptions. |
 | `prepare DIR ID PROGRAM` | Prove and pin the exact source for the current history. No delivery. |
 | `commit DIR ID` | Check freshness, evaluate and commit all recipients together without Z3. |
-| `run DIR ID PROGRAM` | Check and commit in one command. Existing matching approvals use the fast path. |
+| `run DIR ID PROGRAM [--specialize-known]` | Check and commit in one command. For a fresh Rust mailbox operation, optionally reuse prior knowledge before passing any `--grant` arguments. |
 | `receipt DIR ID` | Inspect a datagram reservation or submission without sending it again. |
 | `read DIR ID RECIPIENT` | Read only this individual's committed records. Repeatable. |
 | `revoke DIR NAME` | Revoke one capability and block use of its descendants. |
@@ -104,7 +104,7 @@ Run `"$c" runtime status "$d"` to confirm `committed=1`. Repeating `commit` with
 
 IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Every commit invalidates outstanding approvals. Use a fresh ID to resubmit a stale operation. Only `read` emits payloads on stdout. A datagram may also leave through the bound host socket. An error after reservation can leave a charge. Inspect `receipt` before choosing a new ID. Each line is a Boolean, signed integer, quoted Rust debug string or the literal `absent` for an omitted slot. Diagnostics and counts go to stderr. Exit codes are 0 for success, 1 for policy denial and 2 for errors, stale approvals or inconclusive checks.
 
-[Runtime design and recovery](../docs/runtime.md) · [Rust implementation](src/runtime.rs) · [Latency benchmark](../benchmarks/runtime.py)
+[Persistent specialization and example](../docs/persistent-specialization.md) · [Runtime design and recovery](../docs/runtime.md) · [Rust implementation](src/runtime.rs) · [Latency benchmark](../benchmarks/runtime.py)
 
 ### WebAssembly backend
 

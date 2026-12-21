@@ -1,0 +1,47 @@
+name: Developer alpha
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compiler:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Set up the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - name: Install Z3 on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+      - name: Install Z3 on macOS
+        if: runner.os == 'macOS'
+        run: command -v z3 || brew install z3
+      - name: Build and run the alpha smoke check
+        run: ./scripts/alpha.sh
+      - name: Check formatting and lints
+        run: |
+          cargo fmt --manifest-path compiler/Cargo.toml --check
+          cargo clippy --manifest-path compiler/Cargo.toml --locked --offline --all-targets -- -D warnings
+      - name: Test the compiler and local runtime
+        run: |
+          cargo test --manifest-path compiler/Cargo.toml --locked --offline
+          python3 -m unittest discover -s tests -p 'test_runtime.py' -v
+      - name: Compare ordinary and specialized mailbox snapshots
+        run: python3 benchmarks/persistent.py --samples 8

@@ -5,7 +5,9 @@ mod effects;
 use super::{
     capability::{self, BoundProgram, Grants},
     eval::{self, Backend, Mail},
-    policy, read, session, storage, Result, USAGE,
+    policy, read, session, storage,
+    symbolic::{HistoryPlan, SharedGuard},
+    Result, USAGE,
 };
 use effects::{Receipt, Routes};
 use std::{
@@ -237,13 +239,14 @@ impl State {
         mut op: Operation,
         prepare: bool,
         bound: BoundProgram,
+        guard: Option<SharedGuard>,
     ) -> Result<bool> {
         let id = op.id.clone();
         if !prepare {
             // Evaluate the pinned source, never a second read of the caller's
             // path. Evaluation has no visible effects before the atomic save.
             let effect = bound.graph().releases.iter().find(|s| s.emit).cloned();
-            let mail = eval::deliver(bound, &self.inputs, self.backend)?;
+            let mail = eval::deliver(bound, &self.inputs, self.backend, guard)?;
             op.mail = Some(mail);
             if let Some(slot) = effect {
                 return self.dispatch(dir, op, &slot);
@@ -283,15 +286,25 @@ impl Basis {
         }
     }
 
-    fn authorize(&self, source: &str) -> Result<(bool, bool)> {
-        session::check_sources(
+    fn authorize(&self, source: &str, specialize: bool) -> Result<(bool, bool, HistoryPlan)> {
+        let extension = session::Extension::link(
             &self.rules,
             self.history.iter().map(String::as_str),
             Some(source),
-            false,
-            false,
-            false,
-        )
+        )?;
+        let plan = if specialize {
+            extension.specialize()
+        } else {
+            HistoryPlan::default()
+        };
+        // The live prefix has already passed admission. No new distinctions
+        // in any scope implies every old invariant and every new request
+        // decision follow from the same prefix. Nothing is refunded.
+        if plan.redundant {
+            return Ok((true, false, plan));
+        }
+        let (allowed, keep) = extension.check(false, false, false)?;
+        Ok((allowed, keep, plan))
     }
 }
 
@@ -312,14 +325,20 @@ fn submit(
     source: Option<String>,
     prepare: bool,
     grants: Grants,
+    specialize: bool,
 ) -> Result<bool> {
     if !valid_id(id) {
         return Err("invalid operation ID".into());
     }
-    let mut approval: Option<(Basis, bool)> = None;
+    let mut approval: Option<(Basis, bool, HistoryPlan)> = None;
     let mut tries = 0;
     loop {
         let (lock, mut state) = load(dir)?;
+        if specialize && (state.backend != Backend::Rust || !state.routes.is_empty()) {
+            return Err(
+                "--specialize-known requires a Rust runtime without external effects".into(),
+            );
+        }
         let prior = state.ops.iter().position(|op| op.id == id);
         if let Some(i) = prior {
             let old = &state.ops[i];
@@ -332,6 +351,11 @@ fn submit(
                 }
                 eprintln!("ALREADY COMMITTED {id}");
                 return Ok(true);
+            }
+            if specialize {
+                return Err(
+                    "--specialize-known requires a fresh run, use commit for a prepared ID".into(),
+                );
             }
             if old.at != state.generation() {
                 return Err("stale approval: history advanced, submit under a new ID".into());
@@ -359,7 +383,7 @@ fn submit(
                 return Ok(true);
             }
             let op = state.ops.remove(i);
-            return state.publish(dir, op, false, bound);
+            return state.publish(dir, op, false, bound, None);
         }
         let src = source.as_deref().ok_or("unknown operation ID")?;
         // A previously charged, identical deterministic emit adds no new
@@ -379,10 +403,10 @@ fn submit(
                 mail: None,
                 receipt: None,
             };
-            return state.publish(dir, op, false, bound);
+            return state.publish(dir, op, false, bound, None);
         }
         let basis = Basis::from_state(&state);
-        if let Some((proved, keep)) = approval.take() {
+        if let Some((proved, keep, plan)) = approval.take() {
             if proved == basis {
                 let op = Operation {
                     id: id.into(),
@@ -392,7 +416,15 @@ fn submit(
                     mail: None,
                     receipt: None,
                 };
-                return state.publish(dir, op, prepare, bound);
+                if specialize {
+                    // Report proof choices only, never the guard result.
+                    eprintln!(
+                        "PERSISTENT | reused={} guard={}",
+                        usize::from(plan.redundant),
+                        usize::from(plan.guard.is_some())
+                    );
+                }
+                return state.publish(dir, op, prepare, bound, plan.guard);
             }
         }
         // Check the guest shape before spending work on SMT. This does
@@ -408,12 +440,12 @@ fn submit(
             return Err("history changed repeatedly, retry submission".into());
         }
         tries += 1;
-        let (allowed, keep) = basis.authorize(src)?;
+        let (allowed, keep, plan) = basis.authorize(src, specialize)?;
         if !allowed {
             eprintln!("DENIED | no release committed");
             return Ok(false);
         }
-        approval = Some((basis, keep));
+        approval = Some((basis, keep, plan));
     }
 }
 
@@ -505,16 +537,19 @@ pub fn driver(args: &[String]) -> Result<bool> {
     let dir = Path::new(dir);
     match (cmd.as_str(), rest) {
         ("prepare" | "run", [id, path, args @ ..]) => {
+            let specialize =
+                cmd == "run" && args.first().is_some_and(|arg| arg == "--specialize-known");
             return submit(
                 dir,
                 id,
                 Some(read(path)?),
                 cmd == "prepare",
-                Grants::from_args(args)?,
-            )
+                Grants::from_args(&args[usize::from(specialize)..])?,
+                specialize,
+            );
         }
         ("commit", [id, args @ ..]) => {
-            return submit(dir, id, None, false, Grants::from_args(args)?)
+            return submit(dir, id, None, false, Grants::from_args(args)?, false)
         }
         _ => {}
     }

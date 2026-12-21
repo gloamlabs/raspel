@@ -464,7 +464,7 @@ mod tests {
         let equal_blocks: Vec<_> = (0..2 * packed).map(|i| (i / packed) as i64).collect();
         assert_eq!(whole_span(&equal_blocks), None);
         let mut repeated = cuts(128, 64);
-        for block in repeated.chunks_exact_mut(64) {
+        for block in repeated.as_chunks_mut::<64>().0 {
             let first = block[0];
             block[..packed].fill(first);
         }

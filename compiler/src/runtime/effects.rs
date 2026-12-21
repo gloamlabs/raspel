@@ -376,7 +376,7 @@ mod tests {
                 .unwrap();
             assert_eq!(result.status.code(), Some(73), "{result:?}");
             let grants = Grants::from_args(&["--grant".into(), "c".into()]).unwrap();
-            let err = runtime::submit(&dir, "id", None, false, grants).unwrap_err();
+            let err = runtime::submit(&dir, "id", None, false, grants, false).unwrap_err();
             assert!(err.contains("delivery unconfirmed"));
             let (_lock, state) = runtime::load(&dir).unwrap();
             assert_eq!(state.generation(), 1);

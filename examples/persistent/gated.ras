@@ -1,0 +1,3 @@
+input age: Int;
+input premium: Bool;
+request premium by app when age >= 18;
