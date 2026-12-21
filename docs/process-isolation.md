@@ -36,7 +36,7 @@ check exit and compare every word
 commit reference records and history together
 ```
 
-`init` probes the sandbox before reading the input tuple. `prepare` sends the module without private arguments for validation before proving. `commit` rebinds the grants and checks the generation under the runtime lock, then evaluates the pinned source with a fresh child and the Rust reference. A fresh `run` normally starts two workers, one for preflight and one for evaluation. A prepared commit needs no Z3 process. No worker survives to handle the next operation.
+`init` probes the sandbox before reading the input tuple. `prepare` checks the [static fuel cost](wasm.md) while generating the module. If the plan fits, the parent sends it to the worker without private arguments for validation before proving. `commit` rebinds the grants and checks the generation under the runtime lock, then evaluates the pinned source with a fresh child and the Rust reference. A fresh `run` normally starts two workers, one for preflight and one for evaluation. A prepared commit needs no Z3 process. No worker survives to handle the next operation.
 
 ## 2. What can a faulty reply change?
 
@@ -62,7 +62,9 @@ Here $S$ denotes committed history and mailboxes immediately before the attempte
 
 The parent launches its own executable with a fixed internal argument, a cleared environment, working directory `/`, two anonymous pipes and discarded stderr. The executable, its installation path and the OS loader must be trusted. There is no configurable worker path or shell command.
 
-Before reading stdin, the child checks for an empty environment, closes descriptors above 2, verifies the descriptor list, disables core dumps and regular file growth, and caps CPU time at two seconds. It installs a fixed Seatbelt policy with default denial. It requires the OS to deny both opening `/bin/sh` and binding a loopback TCP listener. Only then does it send `RDY1`. These are local sanity checks. They cannot attest the binary or prove every possible system operation is contained.
+Before reading stdin, the child checks for an empty environment and asks the kernel for its live descriptors. A query that fills the 256-entry buffer may have omitted other descriptors, so the worker exits without sending readiness. The count includes stdin, stdout and stderr. The worker closes descriptors above 2 and checks again that only the three standard descriptors remain. This check occurs before the parent transmits any part of the request.
+
+The child disables core dumps and regular file growth and caps CPU time at two seconds. It installs a fixed Seatbelt policy with default denial. It requires the OS to deny both opening `/bin/sh` and binding a loopback TCP listener. Only then does it send `RDY1`. These are local sanity checks. They cannot attest the binary or prove every possible system operation is contained.
 
 macOS exposes this low-level interface through the deprecated `sandbox_init` API. The profile language is platform-specific. See [Chromium's Seatbelt design](https://chromium.googlesource.com/chromium/src/+/HEAD/sandbox/mac/seatbelt_sandbox_design.md) and its [compatibility notes](https://chromium.googlesource.com/chromium/src/+/lkgr/sandbox/mac/seatbelt.cc). This adapter may stop working across OS releases. Unsupported systems and sandbox failures reject new process-backed evaluations. The snapshot pins the backend. There is no fallback.
 

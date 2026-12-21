@@ -92,7 +92,7 @@ publish:"
     while index < plan.slots.len() {
         emit(&mut ir, program, &numbers, &schedule[index + 1])?;
         if let Some(run) = pending.next_if(|run| run.start == index) {
-            run.emit(&mut ir);
+            run.emit(&mut ir, program);
             index = run.end;
             continue;
         }
@@ -121,7 +121,7 @@ publish:"
         index = end;
     }
     ir.push_str("  ret i32 0\n}\n");
-    thresholds::metadata(&mut ir, &runs);
+    thresholds::definitions(&mut ir, &runs);
     Ok(ir)
 }
 
@@ -169,10 +169,12 @@ tail{start}:"
     tail
 }
 
+// Both the store emitter and the threshold scanner use this cutoff.
+const PACK_AT: usize = 48;
+
 // Packing pays off for long runs on the measured ARM64 host. Keep the
 // scalar ABI, exact output length and conservative alignment in both paths.
 fn store_run(ir: &mut String, start: usize, end: usize, presence: &str, payload: &str) {
-    const PACK_AT: usize = 48;
     if end - start >= PACK_AT {
         writeln!(
             ir,
@@ -218,13 +220,15 @@ fn schedule(
     for &root in &policy.assumptions {
         first[numbers[root]] = 0;
     }
-    // The loop needs only its source. Reused comparisons and constants
+    // The loop needs its source and any presence guard. Reused comparisons and constants
     // are still scheduled wherever other consumers first need them.
     let mut pending = runs.iter().peekable();
     let mut i = 0;
     while i < plan.slots.len() {
         if let Some(run) = pending.next_if(|run| run.start == i) {
-            first[run.source] = first[run.source].min(i + 1);
+            for root in run.key.guard.into_iter().chain([run.key.source]) {
+                first[root] = first[root].min(i + 1);
+            }
             i = run.end;
         } else {
             let slot = plan.slots[i];

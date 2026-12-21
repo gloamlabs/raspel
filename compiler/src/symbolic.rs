@@ -676,9 +676,9 @@ impl Problem<'_> {
             let (base, trace) = projection();
             let live = self.dependencies(base.roots().chain(trace.roots()).chain([&target]));
             let (vars, mut constraints) = self.world(2, true, &live);
-            constraints.extend([base.equal(0, 2), trace.equal(0, 2), equal(&[target], 1, 2)]);
-            let missing = format!("(forall ({vars}) (not {}))", and(constraints));
-            if let Some(w) = self.query(2, vec![base.equal(0, 1), missing], true, &live)? {
+            constraints.push(equal(&[target], 1, 2));
+            let missing = base.missing_support(trace, &vars, constraints);
+            if let Some(w) = self.query(2, vec![missing], true, &live)? {
                 report!(self,
                     "DENY {} | preserve: case0's transcript excludes case1's target (policy line {policy_line})\n{w}",
                     s.name
@@ -835,6 +835,28 @@ pub(crate) struct JointProof {
     universal: Option<String>,
 }
 
+fn proves_joint_query(query: &str) -> Result<bool> {
+    match solve(query)?.as_str() {
+        "unsat" => Ok(true),
+        "sat" | "unknown" => Ok(false),
+        _ => Err("unexpected joint rewrite result".into()),
+    }
+}
+
+// None means the formulas differ and no query was sent. Only a
+// universal equality can cover an arbitrary number of guarded slots.
+pub(crate) fn check_repeated_choices(
+    program: &Program,
+    values: &Values,
+    proposals: &[Rewrite],
+) -> Result<Option<bool>> {
+    values
+        .choice_query(program, proposals)
+        .as_deref()
+        .map(proves_joint_query)
+        .transpose()
+}
+
 // One legal input falsifying any pair invalidates the entire proposed tuple.
 // Never infer which individual pairs hold from a satisfiable disjunction.
 pub(crate) fn check_joint_rewrite(
@@ -844,8 +866,8 @@ pub(crate) fn check_joint_rewrite(
     proposals: &[Rewrite],
 ) -> Result<Option<JointProof>> {
     let universal = values.choice_query(program, proposals);
-    let response = if let Some(query) = &universal {
-        solve(query)?
+    let proved = if let Some(query) = &universal {
+        proves_joint_query(query)?
     } else {
         let mut smt = rewrite_domain(program, policy, proposals);
         smt.push_str("(assert (or");
@@ -853,13 +875,9 @@ pub(crate) fn check_joint_rewrite(
             write!(smt, " {}", difference(program, p)?).unwrap();
         }
         smt.push_str("))\n(check-sat)\n");
-        solve(&smt)?
+        proves_joint_query(&smt)?
     };
-    match response.as_str() {
-        "unsat" => Ok(Some(JointProof { universal })),
-        "sat" | "unknown" => Ok(None),
-        _ => Err("unexpected joint rewrite result".into()),
-    }
+    Ok(proved.then_some(JointProof { universal }))
 }
 
 pub(crate) fn check_rewrites(

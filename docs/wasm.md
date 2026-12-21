@@ -33,7 +33,7 @@ The symbolic check quantifies over the policy domain. The equality check covers 
 ```text
 trusted policy + proposed source + host grants
                    │
-          bind typed slots ─── preflight Wasm shape
+          bind typed slots ─── preflight Wasm shape and fuel
                    │
          prove against history
                    │
@@ -50,7 +50,7 @@ Rust reference on x           fresh Wasmi instance
 ```
 
 - `init --backend wasm` pins the backend in the local snapshot. The default is `rust`. Prior Rust snapshots keep their semantics. No later command can switch the backend.
-- `prepare` binds the supplied grants, builds and validates a module without running it, and proves the proposal against the current history. The runtime pins source and generation. It saves no executable artifact supplied by a caller.
+- `prepare` binds the supplied grants, checks the fuel cost of the selected encoding and validates the module without running it, and proves the proposal against the current history. The runtime pins source and generation. It saves no executable artifact supplied by a caller.
 - `commit` checks freshness and rebinds the exact grants, including ancestor revocations. It regenerates Wasm from the pinned source, evaluates both paths, then publishes in one snapshot. A prepared commit needs no solver.
 - `run` combines admission and delivery. If the proof context changes while the solver is working, the runtime rechecks under the [runtime rules](runtime.md). A denial, failed preflight, trap or mismatched result publishes no new mail and spends no budget. There is no automatic fallback to Rust.
 - `read` uses the existing host mailboxes. Neither evaluator can grant authority or send a message to a destination of its own choosing.
@@ -82,7 +82,17 @@ The emitter checks the live register limit before sharing any expressions. Withi
 
 Each input is a parameter. A computed register with multiple uses gets a local, assigned once in register order. Small constants with a one-byte signed immediate stay inline. A single-use register is computed on the operand stack when its consumer needs it. The compiler uses an explicit work list so that long chains of bindings do not require recursive calls. Each shared definition and each output expands only its single-use dependencies. This bounds the total work by the live graph and its edges, even when the same expression feeds both operands of many consecutive instructions.
 
-For a conditional, the emitter puts the two alternatives on the stack before the guard, as required by Wasm `select`. All expressions in this fragment are pure and total. Literal IDs are assigned before this traversal, so their order stays independent of emission order.
+**Choosing Boolean widths.** Wasm comparisons and negation produce 32-bit flags. Inputs, literals, locals, conditional arms and output slots use 64-bit words. Both encodings of a Boolean are exactly zero or one. Narrowing a Boolean word preserves its value, and zero extension restores the original word. This lets AND and OR run at either width. Integer and text comparisons still take full words.
+
+The emitter minimizes the number of width conversions within each single-use tree of AND and OR operations. Let $d$ be the difference in conversion counts between computing a join at 32 bits and computing it at 64 bits, before converting its result for the parent. A child can always supply the other width with one cast. Its contribution to the parent's difference is therefore $\operatorname{sign}(d)$, with a fixed flag contributing $-1$ and a fixed word contributing $+1$. The two contributions add. Shared results are read as words, so a later use cannot change the representation stored for another consumer.
+
+A negative sum favors flags, a positive sum favors words, and a tie uses the width the consumer requests. For example, in a chain starting with a Boolean parameter followed by many comparisons, the emitter can narrow the parameter once and extend the final answer once. A guard going directly to Wasm `select` already needs a flag and can skip the final extension. The choice depends only on the live graph. Minimizing conversions does not guarantee that a module fits the execution fuel limit.
+
+Two Boolean conditionals can use this same width selection. The emitter lowers `if g { x } else { false }` to `g && x` and `if g { true } else { y }` to `g || y`. Each identity follows by checking both values of the guard. Only a Boolean literal disappears. The emitter checks the original live register count before this transformation. The policy checker still sees the original program, and each release keeps its own presence and payload.
+
+When the literal is on the opposite arm and the guard is a single-use comparison, the emitter complements the comparison and exchanges the arms. For example, `if x < y { false } else { b }` becomes `x >= y && b`. This also handles ties and signed limits without shifting either operand. The emitter counts uses after merging equivalent comparisons. If another use needs the original result, including a presence tag, the comparison keeps its original meaning.
+
+For other conditionals, the emitter puts the two alternatives on the stack before the guard, as required by Wasm `select`. All expressions in this fragment are pure and total. Literal IDs are assigned before this traversal, so their order stays independent of emission order.
 
 To see why the lowering should agree, proceed in register order. Inputs and constants have their assigned encodings. Each comparison uses the source type's equality or signed ordering. Boolean operations preserve the two valid encodings. A `select` chooses the encoded value of the same arm as Rust. Thus the claim for each register follows from its operands. Lookup of the final slots preserves their order. This is a design argument for the current fragment. The executable cross-check remains mandatory.
 
@@ -107,7 +117,17 @@ The [WebAssembly security model](https://webassembly.org/docs/security/) leaves 
 | Encoded module | 128 KiB |
 | Guest fuel | 100,000 units |
 
-The pinned Wasmi engine charges fuel for lazy translation of the function body as well as execution. Eliminating unnecessary local loads and stores reduces both costs. A successful preflight establishes module validity, with no guarantee that the later invocation fits the fuel limit. A fuel failure leaves the approval unspent and publishes nothing. The parser, inliner, solver, host evaluation, text interning, module validation and filesystem operations also consume resources outside that budget. The host still evaluates the full graph in process. Use synthetic inputs. The trusted operator can read the plaintext snapshot. See [capability assumptions](capabilities.md) for grant and recipient authority.
+**Static fuel accounting.** The emitter generates a single straight-line block. Every allowed operator runs once, including both arms feeding a select. In a fresh Wasmi 2.0.6 engine with lazy translation, let $B$ be the byte length of the function body including its local declarations and closing `End`, $L$ the number of non-parameter locals and $N$ the number of operators before `End`. The default charge is
+
+$$
+F = 7B + \lceil L/8 \rceil + 1 + N.
+$$
+
+The terms cover translation, local initialization, block entry and execution. The emitter gets the first two costs from the same pinned `wasmi_core` library as the engine. The module header, function length prefix and parameter declarations are outside $B$. The closing `End` costs zero to execute. All other operators in the allowlist cost one unit each. No term depends on the private inputs.
+
+Preflight checks $F$ after choosing between plain integers and order codes. It rejects a proposal above 100,000 before asking the solver for approval. The engine independently meters every real invocation. A successful preflight cannot guarantee worker availability, grant validity or agreement with Rust. A failure at commit leaves the approval unspent and publishes nothing. Changes to the instruction allowlist, engine version or configuration require rechecking the cost model. The boundary tests invoke fresh engines at the predicted cost and one unit below it.
+
+The parser, inliner, solver, host evaluation, text interning, module validation and filesystem operations also consume resources outside that budget. The host still evaluates the full graph in process. Use synthetic inputs. The trusted operator can read the plaintext snapshot. See [capability assumptions](capabilities.md) for grant and recipient authority.
 
 The guarantee concerns committed records. A party who observes rejection, process failure, timing or retries may have a larger trace. If private data chooses between two proposals and only one is admissible, a visible verdict can itself reveal the choice. A deployment must keep these signals private, establish that they are determined by the recipient's prior observations, or account for them explicitly.
 

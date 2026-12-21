@@ -72,6 +72,59 @@ fn nearby(program: &Program, values: &Values, root: usize) -> Vec<usize> {
 }
 
 impl Plan {
+    // Prove the unmasked values equal for arbitrary inputs. Each slot
+    // keeps its own tag and uses its own operand under that same mask.
+    fn guarded_choices(
+        &mut self,
+        program: &Program,
+        policy: &Policy,
+        values: &Values,
+    ) -> Result<bool> {
+        let mut proposals = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            let mask = &program.code[slot.value];
+            let [guard, original, pad] = *mask.args.as_slice() else {
+                return Ok(false);
+            };
+            if slot.tag != Some(guard)
+                || mask.op != "select"
+                || program.code[pad].op != "const false"
+            {
+                return Ok(false);
+            }
+            let Some(replacement) = values.choice_operand(program, original) else {
+                return Ok(false);
+            };
+            proposals.push(Rewrite {
+                original,
+                replacement,
+                when: None,
+            });
+        }
+        let mut slots = self.slots.clone();
+        for (slot, pair) in slots.iter_mut().zip(&proposals) {
+            slot.value = pair.replacement;
+            slot.remask = true;
+        }
+        let live = slice(program, policy, &slots);
+        if count(&live) >= self.before || live.iter().zip(&self.live).any(|(&n, &o)| n && !o) {
+            return Ok(false);
+        }
+        // Require a single common formula before spending a query. A
+        // mismatch must never trigger an unbounded concrete disjunction.
+        let Some(proved) = symbolic::check_repeated_choices(program, values, &proposals)? else {
+            return Ok(false);
+        };
+        self.queries += 1;
+        if !proved {
+            return Ok(false);
+        }
+        self.rewrites = slots.len();
+        self.slots = slots;
+        self.live = live;
+        Ok(true)
+    }
+
     pub fn make(program: &mut Program, policy: &Policy, optimize: bool) -> Result<Self> {
         let slots: Vec<_> = program
             .releases
@@ -103,12 +156,15 @@ impl Plan {
             });
         }
         plan.live.resize(program.code.len(), false);
+        let values = Values::new(program);
+        if plan.slots.len() >= MAX_QUERIES && plan.guarded_choices(program, policy, &values)? {
+            return Ok(plan);
+        }
         let mut proposals = vec![];
         let mut targets = vec![];
         let mut earlier = vec![];
         // Visit shared roots in first-use order. Collect every use before
         // applying the query cap, or a late slot can keep the old slice live.
-        let values = Values::new(program);
         let mut groups = Vec::new();
         let mut indices = HashMap::new();
         for (idx, release) in program.releases.iter().enumerate() {

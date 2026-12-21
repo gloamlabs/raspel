@@ -328,6 +328,91 @@ class Runtime(unittest.TestCase):
             self.call("commit", "levels", env=self.offline)
             self.assertEqual(self.call("read", "levels", "r"), expected)
 
+    def test_wasm_comparison_trees_fit_fuel_at_full_input_and_slot_counts(self):
+        # 128 inputs + 64 * (31 comparisons + 30 joins) = 4,032 live registers.
+        # Extending each flag separately used to exhaust fuel after prepare.
+        prefix = "".join(f"input x{i}: Int; " for i in range(128))
+        rules = prefix + "observer r budget 64; " + "".join(f"allow r x{i}; " for i in range(128))
+        policy = self.source("trees.rpl", rules)
+        rows = []
+        for i in range(64):
+            terms = []
+            for j in range(31):
+                left = 2 * i + j % 2
+                terms.append(f"x{left} >= x{(left + j + 1) % 128}")
+            rows.append((" || " if i % 2 else " && ").join(terms))
+        program = self.source("trees.ras", prefix + "".join(f"reveal {row} to r; " for row in rows))
+        # Both left inputs in a row agree. The first comparison is a tie,
+        # so all disjunctions hold. Low conjunctions also see a higher pair.
+        data = "".join(f"{(i // 4) % 2}\n" for i in range(128))
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=data)
+            self.call("prepare", "trees", program)
+            self.call("commit", "trees", env=self.offline)
+            self.assertEqual(self.call("read", "trees", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
+
+    def test_wasm_mixed_boolean_chains_fit_fuel_at_register_limit(self):
+        # 128 inputs + 64 * (31 comparisons + 31 joins) = 4,096 registers.
+        # A leading Boolean parameter used to force every join to use i64.
+        names = [f"x{i}" for i in range(127)]
+        prefix = "input flag: Bool; " + "".join(f"input {x}: Int; " for x in names)
+        rules = prefix + "observer r budget 64; allow r flag; " + "".join(
+            f"allow r {x}; " for x in names)
+        policy = self.source("mixed.rpl", rules)
+        rows = []
+        for i in range(64):
+            terms = ["flag"]
+            for j in range(31):
+                left = (2 * i + j % 2) % len(names)
+                terms.append(f"x{left} >= x{(left + j + 1) % len(names)}")
+            rows.append((" || " if i % 2 else " && ").join(terms))
+        program = self.source("mixed.ras", prefix + "".join(f"reveal {row} to r; " for row in rows))
+        # Odd rows start with true. On even rows, only the higher pair
+        # dominates all the inputs it is compared with.
+        data = "true\n" + "".join(f"{(i // 4) % 2}\n" for i in range(len(names)))
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=data)
+            self.call("prepare", "mixed", program)
+            self.call("commit", "mixed", env=self.offline)
+            self.assertEqual(self.call("read", "mixed", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
+
+    def test_wasm_nested_boolean_choices_fit_existing_fuel(self):
+        # Shared literals keep the graph below 4,096 live registers, but
+        # emitting both arms at every step used to exhaust translation fuel.
+        names = [f"x{i}" for i in range(127)]
+        prefix = "input flag: Bool; " + "".join(f"input {x}: Int; " for x in names)
+        rules = prefix + "observer r budget 64; allow r flag; " + "".join(
+            f"allow r {x}; " for x in names)
+        policy = self.source("choices.rpl", rules)
+        data = "true\n" + "".join(f"{(i // 4) % 2}\n" for i in range(len(names)))
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for op, swap in ((">=", False), ("<", True)):
+            # Swapping the branches and complementing each comparison
+            # preserves the answers and must also fit the same fuel limit.
+            src = prefix + "let yes = true; let no = false; "
+            for i in range(64):
+                expr = "flag"
+                for j in reversed(range(30)):
+                    left = (2 * i + j % 2) % len(names)
+                    cond = f"x{left} {op} x{(left + j + 1) % len(names)}"
+                    a, b = ("yes", expr) if i % 2 else (expr, "no")
+                    if swap:
+                        a, b = b, a
+                    expr = f"if {cond} {{ {a} }} else {{ {b} }}"
+                src += f"reveal {expr} to r; "
+            program = self.source("choices.ras", src)
+            for backend in backends:
+                with self.subTest(backend=backend, op=op):
+                    self.d = self.root / f"{backend}-{swap}"
+                    self.call("init", "--backend", backend, policy, self.d, data=data)
+                    self.call("prepare", "choices", program)
+                    self.call("commit", "choices", env=self.offline)
+                    self.assertEqual(self.call("read", "choices", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
+
     def test_wasm_repeated_large_integer_tests_share_translation_work(self):
         # 3,777 live registers before sharing. Each row has its own answer,
         # but many of the individual comparisons occur in several rows.
@@ -401,6 +486,51 @@ class Runtime(unittest.TestCase):
                     str(min(x, y)), str(maximum-1), str(x) if x > y else "absent", str(y)]
                 self.assertEqual(self.call("read", "mixed", "r").splitlines(), expected)
 
+    def test_wasm_preflight_counts_execution_as_well_as_translation(self):
+        names = [f"x{i}" for i in range(126)]
+        prefix = "input a: Bool; input b: Bool; " + "".join(f"input {x}: Int; " for x in names)
+        rules = prefix + "observer r budget 64; allow r a; allow r b; " + "".join(
+            f"allow r {x}; " for x in names)
+        policy = self.source("fuel.rpl", rules)
+        values = [(i // 4) % 2 for i in range(len(names))]
+        data = "true\nfalse\n" + "".join(f"{x}\n" for x in values)
+
+        def choices(depth):
+            src, expected = prefix, []
+            for i in range(64):
+                expr, answer = "a", True
+                for j in reversed(range(depth)):
+                    left = (2 * i + j % 2) % len(names)
+                    right = (left + j + 1) % len(names)
+                    other = "b" if j % 2 else "a"
+                    expr = f"if x{left} >= x{right} {{ {expr} }} else {{ {other} }}"
+                    if values[left] < values[right]:
+                        answer = other == "a"
+                src += f"reveal {expr} to r; "
+                expected.append(str(answer).lower())
+            return self.source(f"fuel{depth}.ras", src), expected
+
+        # At depth 26 translation alone fits. At depth 28 even translation
+        # exceeds the limit. Neither should save an unusable approval.
+        too_large = [choices(depth)[0] for depth in (26, 28)]
+        fits, expected = choices(25)
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=data)
+            snapshot = self.d / "state.rruntime"
+            before = snapshot.read_bytes()
+            for program in too_large:
+                for mode in ("prepare", "run"):
+                    msg = self.call(mode, "op", program, env=self.offline, code=2)
+                    self.assertIn("Wasm fuel limit exceeded during preflight", msg)
+                    self.assertEqual(snapshot.read_bytes(), before)
+            self.call("commit", "op", code=2)
+            self.call("read", "op", "r", code=2)
+            self.call("prepare", "op", fits)
+            self.call("commit", "op", env=self.offline)
+            self.assertEqual(self.call("read", "op", "r").splitlines(), expected)
+
     def test_wasm_resource_failure_cannot_commit_or_downgrade(self):
         policy = self.source("slots.rpl", "observer r budget 0;")
         for bad in (["--backend", "other"], ["--backend", "wasm", "--backend", "rust"]):
@@ -453,6 +583,46 @@ class Runtime(unittest.TestCase):
         self.call("read", "first", "app_a", code=2)
         self.call("commit", "first", env=self.offline)
         self.assertEqual(self.call("read", "first", "app_a"), "true\n")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Seatbelt")
+    def test_process_worker_closes_inherited_socket_before_request(self):
+        import select
+
+        peer, inherited = socket.socketpair()
+        with peer, inherited, subprocess.Popen(
+            [self.cli[0], "__raspel_worker_v1"], env={}, pass_fds=(inherited.fileno(),),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as child:
+            try:
+                inherited.close()
+                self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                self.assertEqual(os.read(child.stdout.fileno(), 4), b"RDY1")
+                # No request has been sent. EOF must be visible while the
+                # worker is still alive, before it can see the input frame.
+                peer.setblocking(False)
+                self.assertEqual(peer.recv(1), b"")
+                self.assertIsNone(child.poll())
+                out, err = child.communicate(b"RWP1" + bytes(8), timeout=5)
+                self.assertEqual((child.returncode, out, err), (0, b"OK01", b""))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Seatbelt")
+    def test_process_worker_rejects_full_descriptor_list_before_ready(self):
+        from contextlib import ExitStack
+        import resource
+
+        # Three standard descriptors plus 253 fill the kernel query buffer.
+        # Leave headroom for the test process and its subprocess pipes.
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and soft < 320:
+            self.skipTest("insufficient descriptor limit for the full-list case")
+        with ExitStack() as stack:
+            fds = tuple(stack.enter_context(open(os.devnull, "rb")).fileno() for _ in range(253))
+            result = subprocess.run([self.cli[0], "__raspel_worker_v1"], env={}, pass_fds=fds,
+                                    input=b"RWP1" + bytes(8), capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b""))
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS Seatbelt")
     def test_process_worker_checks_confinement_and_rejects_bad_frames(self):

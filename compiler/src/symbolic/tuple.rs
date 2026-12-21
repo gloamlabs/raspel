@@ -5,6 +5,10 @@ use std::fmt::Write;
 
 enum Column {
     Register(usize),
+    Cuts {
+        source: usize,
+        cuts: Vec<i128>,
+    },
     Band {
         source: usize,
         low: i128,
@@ -16,14 +20,16 @@ enum Column {
 impl Column {
     fn root(&self) -> &usize {
         match self {
-            Self::Register(r) | Self::Band { source: r, .. } => r,
+            Self::Register(r) | Self::Band { source: r, .. } | Self::Cuts { source: r, .. } => r,
         }
     }
 
-    fn term(&self, world: usize) -> String {
+    fn order_term(&self, world: usize) -> String {
         let x = reg(world, *self.root());
         match self {
-            Self::Register(_) => x,
+            // For separated intervals the source itself orders them.
+            // Equality must use the observed cuts, never the raw source.
+            Self::Register(_) | Self::Cuts { .. } => x,
             Self::Band {
                 low, high, step, ..
             } => {
@@ -39,6 +45,18 @@ impl Column {
                     format!("(div (+ (- {v} {low}) {pad}) {step})")
                 }
             }
+        }
+    }
+
+    fn equal(&self, a: usize, b: usize) -> String {
+        let (x, y) = (self.order_term(a), self.order_term(b));
+        if let Self::Cuts { cuts, .. } = self {
+            and(cuts
+                .iter()
+                .map(|k| format!("(= (< {x} {k}) (< {y} {k}))"))
+                .collect())
+        } else {
+            format!("(= {x} {y})")
         }
     }
 }
@@ -64,9 +82,13 @@ impl Tuple {
         // Complements and reversed comparisons at one cut induce the
         // same equality. Only combine distinct cuts at verified spacing.
         cuts.dedup_by_key(|&mut (source, k, _)| (source, k));
-        let start = key.len();
-        let mut divisions = 0;
-        for mut group in cuts.chunk_by(|a, b| a.0 == b.0) {
+        // Prefer a few compact arithmetic labels. A large number of
+        // divisions or separate flags makes quantified checking slow.
+        let mut divisions_left = 2;
+        for all in cuts.chunk_by(|a, b| a.0 == b.0) {
+            let start = key.len();
+            let mut divisions = 0;
+            let mut group = all;
             while let Some(&(source, first, r)) = group.first() {
                 let step = group.get(1).map_or(1, |next| next.1 - first);
                 let count = 1 + group
@@ -78,9 +100,7 @@ impl Tuple {
                     key.push(Column::Register(r));
                     group = &group[1..];
                 } else {
-                    if step > 1 {
-                        divisions += 1;
-                    }
+                    divisions += usize::from(step > 1);
                     key.push(Column::Band {
                         source,
                         low: first - 1,
@@ -89,25 +109,17 @@ impl Tuple {
                     });
                     group = &group[count..];
                 }
-            }
-        }
-        // Many divisions can make quantified preservation much harder.
-        // Retain the division-free encoding for fragmented tuples.
-        if divisions > 2 {
-            key.truncate(start);
-            for run in cuts.chunk_by(|(x, a, _), (y, b, _)| x == y && *b == a + 1) {
-                let (source, first, r) = run[0];
-                key.push(if run.len() == 1 {
-                    Column::Register(r)
-                } else {
-                    Column::Band {
+                if divisions > divisions_left || key.len() - start > 8 {
+                    key.truncate(start);
+                    key.push(Column::Cuts {
                         source,
-                        low: first - 1,
-                        high: run[run.len() - 1].1,
-                        step: 1,
-                    }
-                });
+                        cuts: all.iter().map(|&(_, k, _)| k).collect(),
+                    });
+                    divisions = 0;
+                    break;
+                }
             }
+            divisions_left -= divisions;
         }
         Self(key)
     }
@@ -116,12 +128,65 @@ impl Tuple {
         self.0.iter().map(Column::root)
     }
 
+    // World 0 supplies the observations, world 1 supplies the target.
+    // World 2 ranges over matches, with domain and target equality
+    // already in candidate. Only the baseline constrains world 1.
+    pub(super) fn missing_support(
+        &self,
+        trace: &Self,
+        vars: &str,
+        mut candidate: Vec<String>,
+    ) -> String {
+        let mut bounds = String::new();
+        let mut outer = Vec::new();
+        for (i, column) in self.0.iter().chain(&trace.0).enumerate() {
+            let baseline = i < self.0.len();
+            if let Column::Cuts { source, cuts } = column {
+                // Choose the interval containing world 0 outside the
+                // universal quantifier. Adjacent endpoints prevent
+                // selecting a strict subinterval or spanning a real cut.
+                let lo = format!("lo{i}");
+                let hi = format!("hi{i}");
+                write!(bounds, "({lo} Int) ({hi} Int) ").unwrap();
+                // The sentinels mark open tails, even for unbounded
+                // integers. They are never used as finite input bounds.
+                let bottom = cuts[0] - 1;
+                let top = cuts[cuts.len() - 1] + 1;
+                let mut choices = String::from("(or");
+                let mut prev = bottom;
+                for k in cuts.iter().copied().chain([top]) {
+                    write!(choices, " (and (= {lo} {prev}) (= {hi} {k}))").unwrap();
+                    prev = k;
+                }
+                choices.push(')');
+                outer.push(choices);
+                let inside = |world| {
+                    let x = reg(world, *source);
+                    format!("(and (or (= {lo} {bottom}) (<= {lo} {x})) (or (= {hi} {top}) (< {x} {hi})))")
+                };
+                outer.push(inside(0));
+                if baseline {
+                    outer.push(inside(1));
+                }
+                candidate.push(inside(2));
+            } else {
+                if baseline {
+                    outer.push(column.equal(0, 1));
+                }
+                candidate.push(column.equal(0, 2));
+            }
+        }
+        outer.push(format!("(forall ({vars}) (not {}))", and(candidate)));
+        let body = and(outer);
+        if bounds.is_empty() {
+            body
+        } else {
+            format!("(exists ({bounds}) {body})")
+        }
+    }
+
     pub(super) fn equal(&self, a: usize, b: usize) -> String {
-        and(self
-            .0
-            .iter()
-            .map(|c| format!("(= {} {})", c.term(a), c.term(b)))
-            .collect())
+        and(self.0.iter().map(|c| c.equal(a, b)).collect())
     }
 
     // Any strict total order on the keys suffices to break permutation
@@ -129,11 +194,11 @@ impl Tuple {
     pub(super) fn ordered(&self, program: &Program, a: usize, b: usize) -> String {
         let mut expr = String::new();
         for col in &self.0 {
-            write!(expr, "(ite (= {} {}) ", col.term(a), col.term(b)).unwrap();
+            write!(expr, "(ite {} ", col.equal(a, b)).unwrap();
         }
         expr.push_str("false");
         for col in self.0.iter().rev() {
-            let (left, right) = (col.term(a), col.term(b));
+            let (left, right) = (col.order_term(a), col.order_term(b));
             match program.code[*col.root()].ty {
                 Ty::Bool => write!(expr, " (and (not {left}) {right}))"),
                 Ty::Int | Ty::Text => write!(expr, " (< {left} {right}))"),
@@ -191,6 +256,9 @@ mod tests {
                         .filter(|&i| selected(i))
                         .all(|i| answers(x)[i] == answers(y)[i]);
                     let keyed = tuple.0.iter().all(|col| match *col {
+                        Column::Cuts { ref cuts, .. } => {
+                            cuts.partition_point(|&k| k <= x) == cuts.partition_point(|&k| k <= y)
+                        }
                         Column::Register(r) => {
                             let i = ids.iter().position(|&id| id == r).unwrap();
                             answers(x)[i] == answers(y)[i]

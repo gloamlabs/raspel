@@ -87,11 +87,37 @@ Boolean tests have at most two patterns. Testing a string against 31 labels and 
 
 The [level indicator](../examples/native/bands.ras) emits sixteen flags. The [policy](../examples/native/bands.rpl) allows sixteen ordered thresholds. Only seventeen bands are possible, so the allowed tuple fits in five bits. The authority proof connects this bound to the routed program. An exact budget query alone would need 33 executions, beyond the solver copy limit.
 
+The same bound applies to the observed flags when the policy allows the full reading instead of enumerating thresholds. For a recognized ordered choice, the selected comparison has exactly the same truth value in every world. When that comparison uses a literal, the width calculation counts its cut alongside direct comparisons of the same source. This applies both to bare flags and to the tests inside masked releases. Presence still has its own accounting. Authority checks and exact witness queries retain the original observations.
+
+**Comparisons behind a shared guard.** A conditional release of a Boolean test produces a presence flag $g$ and a payload that equals the test when $g$ is true and a fixed constant otherwise. Group paid payloads with the same guard value number. For each source $s$ in a group, let $P_s$ count its possible literal comparison patterns as above. The group, including its presence flag, has at most
+
+$$
+1 + \prod_s P_s
+$$
+
+outcomes. When the guard is false the entire vector is fixed. When true each source contributes at most $P_s$ patterns, even if the guard depends on the source. The bound also works for a projection that omits the guard. It never treats a hidden test as known. A separate release of that test still needs accounting. Different guards that can vary within a baseline cell contribute separate factors.
+
+For example, fourteen increasing thresholds of the same unrestricted integer have fifteen present patterns. One shared guard adds at most one absent pattern. Four bits suffice. With a fifteenth threshold and an independent guard there are seventeen possible transcripts, so four bits fail. An all-false present vector differs from absence.
+
+**Guards determined by the baseline.** Fix a baseline value $b$. If $g$ is a function of the baseline, all worlds in this cell agree on $g$. The group is either always absent or always present. Its width in this cell is bounded by
+
+$$
+\max\left(1,\prod_s P_s\right)=\prod_s P_s.
+$$
+
+For instance, 31 ordered comparisons can produce 32 present patterns. If the observer already knows the guard, five bits suffice. If an independent guard is unknown, the same comparisons can produce 33 transcripts and exceed five bits.
+
+For several such groups, form the union of their underlying tests and any unguarded tests of the same sources. Given $b$ and this joint pattern, every mask and output is determined. Grouping these tests together avoids charging the same distinction twice. This is an upper bound on the range. It gives the observer no right to read hidden values. Conversely, if the tests are determined by $b$ but the guard can vary, the two choices of guard still count even when no varying test remains.
+
+The checker starts with the current scope's baseline and constants and follows deterministic expressions forward. Knowing both operands fixes their conjunction. Knowing only the conjunction does not in general fix either operand. This calculation excludes any values learned by charging the current tuple. A previous history can enter the baseline for a conditional step measurement, while the lifetime bound still uses the initial baseline.
+
+The checker also counts the same tuple without grouping masked results and uses the tighter bound. This matters when the guard is already known or several guard expressions share a source. If the enabled product has already been rounded to $f \cdot 2^s$, adding one unit to $f$ covers the extra outcome since $2^s \ge 1$.
+
 **Joint width.** Multiply the factors before converting the result to a whole number of bits. Consider three integer readings. Testing each reading against 0 and 1 distinguishes three cases per reading (negative, zero, positive). The six flags have at most $3^3 = 27$ joint patterns, so five bits suffice. Rounding each reading separately would charge six. If every combination is feasible, a four-bit cap fails with 17 distinct witnesses.
 
 The compiler stores the product as $f \cdot 2^s$ with a 64-bit factor. If a multiplication overflows that factor, it shifts the product right and rounds **up**, increasing $s$ by the same shift. This may weaken the bound but can never discard a possible answer. The budget check uses $s + \lceil\log_2 f\rceil$. History measurement uses the trace cardinality directly to cap the exact search, even before authority has been established.
 
-**Why this is safe.** Fix a baseline value. First enumerate the patterns of each literal comparison group. Each group has a fixed bound across all inputs. For each combination, enumerate the remaining paid values in dependency order. At each step the conditional label bound holds given the baseline and earlier answers. Multiplying these branching bounds needs no independence assumption. Each requested column can be reconstructed from the paid values by induction on the graph.
+**Why this is safe.** Fix a baseline value. First enumerate the patterns of each literal comparison group and each shared guard group. Each group has a fixed bound across all inputs. For each combination, enumerate the remaining paid values in dependency order. At each step the conditional label bound holds given the baseline and earlier answers. Multiplying these branching bounds needs no independence assumption. Each requested column can be reconstructed from the paid values by induction on the graph.
 
 The order here is for counting possible complete tuples only. The actual trace retains every slot in program order, and adaptive decisions still require their own prefix proofs. Each observer, coalition and capability starts with its own baseline. The bound never waives an external attempt charge.
 
@@ -184,7 +210,17 @@ $$K(x) = \left\lfloor\frac{v-L+d-1}{d}\right\rfloor.$$
 
 Below $a$ the label is zero. At each cut it increases by one and stays constant until the next cut. Thus two labels differ exactly when some observed cut separates the two inputs. For unit spacing the encoder uses $v$ directly since it differs from the count by a constant. A change in spacing ends the run. The encoder never inserts a missing cut and keeps isolated comparisons as individual flags.
 
-If a tuple would need more than two divisions, the encoder groups only consecutive cuts to limit solver cost. The encoder treats the baseline and trace separately and retains other columns such as presence and masked payloads. Bounds use widened arithmetic, including the cut one beyond the maximum signed integer. The solver can order the resulting keys to count distinct traces. The program still emits the original values in source order.
+The encoder treats the baseline and trace separately and retains other columns such as presence and masked payloads. Bounds use widened arithmetic, including the cut one beyond the maximum signed integer. The solver can order the resulting keys to count distinct traces. The program still emits the original values in source order.
+
+**Irregular integer thresholds.** If a source needs more than eight columns or would take the tuple past two divisions, the encoder keeps the sorted distinct cuts for that source. These limits control solver work. Both encodings induce the same equality relation.
+
+For cuts $k_1 < \ldots < k_n$, the equivalence classes are
+
+$$(-\infty,k_1),\ [k_1,k_2),\ \ldots,\ [k_n,+\infty).$$
+
+Two inputs agree on every flag exactly when they lie in the same interval. For width, the solver tests agreement at every cut. A tie defers to the next column. Otherwise the order of the two source values is the order of their disjoint intervals. This gives a strict order on classes even when a class contains many integers.
+
+For preservation, let $x$ supply the transcript, $y$ the protected value and $z$ a possible match. Before quantifying over $z$, the solver chooses adjacent endpoints enclosing the source value in $x$. Each tail has a special endpoint that disables the corresponding bound. The interval is unique, so this choice cannot exclude a valid match. For baseline cuts, $y$ must also lie in the chosen interval. For trace cuts, $y$ remains unrestricted. The solver then asks whether every legal $z$ fails to match the intervals, the remaining columns or the protected value. Each interval costs at most two comparisons against the source in $z$, regardless of how many cuts are in the program. Endpoint choices remain linear in the number of distinct cuts.
 
 Queries for distinct transcripts use the dependencies of the projected baseline and observation tuples, along with every input and assumption. All copies use the same slice so literal labels agree and witnesses still report even unused inputs. For quantified preservation the roots are the two projected tuples and the original protected value. All three worlds use the same dependency slice, including the universally quantified world. Dropping an unused definition preserves the support question because every legal assignment of the inputs has a unique extension to the omitted registers.
 

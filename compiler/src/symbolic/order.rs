@@ -59,6 +59,16 @@ impl Values {
         }
     }
 
+    pub(crate) fn choice_operand(&self, program: &Program, original: usize) -> Option<usize> {
+        let selected = self.ordered_choice(program, original)?;
+        let yes = program.code[original].args[1];
+        program.code[yes]
+            .args
+            .iter()
+            .copied()
+            .find(|&r| self.number(r) == selected)
+    }
+
     // Abstract each distinct integer value to a fresh variable. Sharing is
     // local to one proposal and includes both sides of its equality. A
     // select, its Boolean arms and their comparisons need at most three
@@ -92,10 +102,16 @@ impl Values {
             }
             _ => return None,
         };
-        let args = operands
+        let mut args = operands
             .iter()
             .map(|&arg| self.abstract_term(program, arg, vars, depth - 1))
             .collect::<Option<Vec<_>>>()?;
+        // These are pure Boolean terms. Canonicalize only after both
+        // operands share the same variable mapping as the guard and
+        // replacement. The order of comparisons and select arms matters.
+        if matches!(op, "&&" | "||") && args[0] > args[1] {
+            args.swap(0, 1);
+        }
         Some(term(op, |n| args[n].clone()))
     }
 
@@ -147,12 +163,7 @@ impl JointProof {
         original: usize,
     ) -> Option<usize> {
         let universal = self.universal.as_ref()?;
-        let selected = values.ordered_choice(program, original)?;
-        let yes = program.code[original].args[1];
-        let replacement = *program.code[yes]
-            .args
-            .iter()
-            .find(|&&r| values.number(r) == selected)?;
+        let replacement = values.choice_operand(program, original)?;
         let pair = Rewrite {
             original,
             replacement,
@@ -177,7 +188,11 @@ mod tests {
              reveal y >= x to r;
              reveal if x >= y { x >= x || y >= x } else { x >= x && y >= x } to r;
              reveal x >= x to r;
-             reveal x >= 2 to r; reveal y >= 1 to r; reveal x > 1 to r;",
+             reveal x >= 2 to r; reveal y >= 1 to r; reveal x > 1 to r;
+             reveal if x >= y { y >= 1 || x >= 1 } else { x >= 1 && y >= 1 } to r;
+             reveal if x >= y { x >= 1 || y >= 1 } else { y >= 1 && x >= 1 } to r;
+             reveal if x >= y { y >= 1 || x >= 1 } else { y >= 1 && x >= 1 } to r;
+             reveal if x > y { x >= 1 || y >= 1 } else { x >= 1 && y >= 1 } to r;",
         )
         .unwrap()
         .program()
@@ -199,6 +214,12 @@ mod tests {
         for replacement in 6..=8 {
             assert!(query(pair(0, replacement)).is_none());
         }
+        for original in 9..=11 {
+            assert_eq!(query(pair(original, 1)).unwrap(), smt);
+            assert!(query(pair(original, 7)).is_none());
+        }
+        // Strict and non-strict guards are still separate formulas.
+        assert!(query(pair(12, 1)).is_none());
         let mut guarded = pair(2, 3);
         guarded.when = Some(id(1));
         assert!(query(guarded).is_none());

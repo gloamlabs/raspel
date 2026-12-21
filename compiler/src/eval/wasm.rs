@@ -21,7 +21,8 @@ use wasm_encoder::{
     CodeSection, ExportKind, ExportSection, Function, FunctionSection, Instruction as I, Module,
     TypeSection, ValType::I64,
 };
-use wasmi::{Config, Engine, Linker, Store, Val};
+use wasmi::{CompilationMode, Config, Engine, Linker, Store, Val};
+use wasmi_core::FuelCostsProvider;
 use wasmparser::{Operator as Op, Parser, Payload};
 
 const MAX_REGS: usize = 4096;
@@ -60,8 +61,41 @@ impl<'a> Atoms<'a> {
 
 struct Plan<'a> {
     bytes: Vec<u8>,
+    fuel: u64,
     args: Vec<usize>,
     atoms: Atoms<'a>,
+}
+
+// One audited, straight-line function in a fresh Wasmi 2.0.6 engine.
+// The default meter charges one unit per block and one per allowed
+// operator except End. Count while encoding so process mode needs no
+// guest parser or engine in the supervisor.
+struct Body {
+    code: Function,
+    execution: u64,
+}
+
+impl Body {
+    fn new(locals: u32) -> Self {
+        Self {
+            code: Function::new([(locals, I64)]),
+            execution: 1 + FuelCostsProvider::default().fuel_for_zeroed_locals(locals),
+        }
+    }
+
+    fn instruction(&mut self, op: &I<'_>) {
+        self.code.instruction(op);
+        self.execution += 1;
+    }
+
+    fn finish(mut self) -> (Function, u64) {
+        self.code.instruction(&I::End);
+        // Lazy translation charges the body (including local declarations
+        // and End), not the surrounding module or body length prefix.
+        let translation =
+            FuelCostsProvider::default().fuel_for_translating_bytes(self.code.byte_len() as u64);
+        (self.code, translation + self.execution)
+    }
 }
 
 fn count_uses(program: &Program, number: impl Fn(usize) -> usize) -> Vec<usize> {
@@ -158,27 +192,29 @@ fn module<'a>(
     funcs.function(0);
     let mut exports = ExportSection::new();
     exports.export(EXPORT, ExportKind::Func, 0);
-    let mut body = Function::new([(shared.len() as u32, I64)]);
+    let mut body = Body::new(shared.len() as u32);
     // Each shared definition is emitted once before its users. Single-use
     // definitions are emitted directly on the operand stack at their use.
-    let mut work = Vec::new();
+    let mut stack = Emission::new(program, numbers, uses);
     for (index, id) in shared.into_iter().enumerate() {
-        emit(&mut body, program, numbers, &locals, &atoms, &mut work, id)?;
+        emit(&mut body, program, numbers, &locals, &atoms, &mut stack, id)?;
         let local = (args.len() + index) as u32;
         body.instruction(&I::LocalSet(local));
         locals[id] = Some(local);
     }
     for slot in &program.releases {
         if let Some(tag) = slot.enabled {
-            emit(&mut body, program, numbers, &locals, &atoms, &mut work, tag)?;
+            emit(
+                &mut body, program, numbers, &locals, &atoms, &mut stack, tag,
+            )?;
         } else {
             body.instruction(&I::I64Const(1));
         }
         emit(
-            &mut body, program, numbers, &locals, &atoms, &mut work, slot.reg,
+            &mut body, program, numbers, &locals, &atoms, &mut stack, slot.reg,
         )?;
     }
-    body.instruction(&I::End);
+    let (body, fuel) = body.finish();
     let mut code = CodeSection::new();
     code.function(&body);
     let mut m = Module::new();
@@ -190,24 +226,169 @@ fn module<'a>(
     if bytes.len() > MAX_BYTES {
         return Err("Wasm byte limit exceeded".into());
     }
-    Ok(Plan { bytes, args, atoms })
+    Ok(Plan {
+        bytes,
+        fuel,
+        args,
+        atoms,
+    })
+}
+
+// Boolean values are canonical 0 or 1 at either width. Locals, select
+// arms and the ABI use words. Comparisons and select guards use flags.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Width {
+    Word,
+    Flag,
+}
+
+struct Emission {
+    // For a Boolean join, casts required with i32 operands minus casts
+    // required with i64 operands. A fixed-width producer contributes
+    // -1 for a flag and +1 for a word.
+    delta: Vec<i8>,
+    // Only single-use comparison registers may change polarity.
+    reversed: BTreeMap<usize, &'static str>,
+    work: Vec<(usize, bool, Width)>,
+}
+
+enum Join {
+    And,
+    Or,
+}
+
+// select(g, a, b) = select(!g, b, a). Complementing a comparison
+// exposes the opposite literal arms without an extra instruction.
+// Count uses after sharing, including presence tags and releases.
+fn reversed_guard(
+    program: &Program,
+    id: usize,
+    numbers: &[usize],
+    uses: &[usize],
+) -> Option<(usize, &'static str)> {
+    let inst = &program.code[id];
+    let ("select", Ty::Bool, &[g, a, b]) = (inst.op.as_str(), inst.ty, inst.args.as_slice()) else {
+        return None;
+    };
+    let guard = numbers[g];
+    if uses[guard] != 1
+        || (program.code[a].op != "const false" && program.code[b].op != "const true")
+    {
+        return None;
+    }
+    let inverse = match program.code[guard].op.as_str() {
+        "==" => "!=",
+        "!=" => "==",
+        "<" => ">=",
+        "<=" => ">",
+        ">" => "<=",
+        ">=" => "<",
+        _ => return None,
+    };
+    Some((guard, inverse))
+}
+
+// For canonical Boolean values, select(g, x, false) = g AND x
+// and select(g, true, y) = g OR y. Only a literal can disappear.
+// Apply the same operand choice when costing and emitting the tree.
+fn boolean_join(
+    program: &Program,
+    id: usize,
+    numbers: &[usize],
+    reversed: &BTreeMap<usize, &'static str>,
+) -> Option<(Join, [usize; 2])> {
+    let inst = &program.code[id];
+    match (inst.op.as_str(), inst.args.as_slice()) {
+        ("&&", &[a, b]) => Some((Join::And, [a, b])),
+        ("||", &[a, b]) => Some((Join::Or, [a, b])),
+        ("select", &[g, a, b]) if inst.ty == Ty::Bool => {
+            let (a, b) = if reversed.contains_key(&numbers[g]) {
+                (b, a)
+            } else {
+                (a, b)
+            };
+            if program.code[b].op == "const false" {
+                Some((Join::And, [g, a]))
+            } else if program.code[a].op == "const true" {
+                Some((Join::Or, [g, b]))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+impl Emission {
+    fn new(program: &Program, numbers: &[usize], uses: &[usize]) -> Self {
+        let mut delta = vec![1i8; program.code.len()];
+        let mut reversed = BTreeMap::new();
+        for (id, inst) in program.code.iter().enumerate() {
+            if uses[id] == 0 {
+                continue;
+            }
+            if let Some((guard, op)) = reversed_guard(program, id, numbers, uses) {
+                reversed.insert(guard, op);
+            }
+            delta[id] = if let Some((_, [a, b])) = boolean_join(program, id, numbers, &reversed) {
+                // Each edge can convert the cheaper result for one
+                // cast, so a child's contribution is in -1..=1.
+                // A shared child is already stored as a word.
+                let cost = |arg: usize| {
+                    let child = numbers[arg];
+                    if uses[child] == 1 {
+                        delta[child].signum()
+                    } else {
+                        1
+                    }
+                };
+                cost(a) + cost(b)
+            } else if matches!(
+                inst.op.as_str(),
+                "!" | "==" | "!=" | "<" | "<=" | ">" | ">="
+            ) {
+                -1
+            } else {
+                1
+            };
+        }
+        Self {
+            delta,
+            reversed,
+            work: Vec::new(),
+        }
+    }
 }
 
 // Iterative postorder keeps long chains of let bindings off the host call
-// stack. Each visit leaves one i64 above any earlier arguments or outputs.
+// stack. Each root leaves one i64 above any earlier arguments or outputs.
 fn emit(
-    body: &mut Function,
+    body: &mut Body,
     program: &Program,
     numbers: &[usize],
     locals: &[Option<u32>],
     atoms: &Atoms<'_>,
-    work: &mut Vec<(usize, bool)>,
+    stack: &mut Emission,
     root: usize,
 ) -> Result<()> {
-    work.push((root, false));
-    while let Some((id, ready)) = work.pop() {
+    use Width::{Flag, Word};
+    let Emission {
+        delta,
+        reversed,
+        work,
+    } = stack;
+    work.push((root, false, Word));
+    while let Some((id, ready, wanted)) = work.pop() {
         let id = numbers[id];
         let inst = &program.code[id];
+        // A tie lets the consumer choose without paying an extra cast.
+        let width = if locals[id].is_some() || delta[id] > 0 {
+            Word
+        } else if delta[id] < 0 {
+            Flag
+        } else {
+            wanted
+        };
         if let Some(local) = locals[id] {
             body.instruction(&I::LocalGet(local));
         } else if let Some(raw) = inst.op.strip_prefix("const ") {
@@ -220,19 +401,30 @@ fn emit(
             };
             body.instruction(&I::I64Const(literal));
         } else if !ready {
-            work.push((id, true));
-            if inst.op == "select" {
+            work.push((id, true, wanted));
+            if let Some((_, [a, b])) = boolean_join(program, id, numbers, reversed) {
+                work.push((b, false, width));
+                work.push((a, false, width));
+            } else if inst.op == "select" {
                 // Wasm consumes the two alternatives followed by the guard.
-                work.push((inst.args[0], false));
-                work.push((inst.args[2], false));
-                work.push((inst.args[1], false));
+                work.push((inst.args[0], false, Flag));
+                work.push((inst.args[2], false, Word));
+                work.push((inst.args[1], false, Word));
             } else {
-                work.extend(inst.args.iter().rev().map(|&arg| (arg, false)));
+                work.extend(inst.args.iter().rev().map(|&arg| (arg, false, Word)));
             }
+            continue;
+        } else if let Some((op, _)) = boolean_join(program, id, numbers, reversed) {
+            body.instruction(&match (op, width) {
+                (Join::And, Flag) => I::I32And,
+                (Join::Or, Flag) => I::I32Or,
+                (Join::And, Word) => I::I64And,
+                (Join::Or, Word) => I::I64Or,
+            });
         } else if inst.op == "select" {
-            body.instruction(&I::I32WrapI64).instruction(&I::Select);
+            body.instruction(&I::Select);
         } else {
-            let op = match inst.op.as_str() {
+            let op = match reversed.get(&id).copied().unwrap_or(&inst.op) {
                 "!" => I::I64Eqz,
                 "==" => I::I64Eq,
                 "!=" => I::I64Ne,
@@ -240,15 +432,15 @@ fn emit(
                 "<=" => I::I64LeS,
                 ">" => I::I64GtS,
                 ">=" => I::I64GeS,
-                "&&" => I::I64And,
-                "||" => I::I64Or,
                 _ => return Err("unsupported Wasm instruction".into()),
             };
             body.instruction(&op);
-            if !matches!(inst.op.as_str(), "&&" | "||") {
-                body.instruction(&I::I64ExtendI32U);
-            }
         }
+        match (width, wanted) {
+            (Word, Flag) => body.instruction(&I::I32WrapI64),
+            (Flag, Word) => body.instruction(&I::I64ExtendI32U),
+            _ => continue,
+        };
     }
     Ok(())
 }
@@ -304,6 +496,8 @@ fn audit(bytes: &[u8]) -> Result<()> {
                         | Op::I64LeS
                         | Op::I64GtS
                         | Op::I64GeS
+                        | Op::I32And
+                        | Op::I32Or
                         | Op::I64And
                         | Op::I64Or
                         | Op::End => {}
@@ -323,7 +517,9 @@ fn audit(bytes: &[u8]) -> Result<()> {
 fn compile(bytes: &[u8]) -> Result<(Engine, wasmi::Module)> {
     audit(bytes)?;
     let mut config = Config::default();
-    config.consume_fuel(true);
+    config
+        .compilation_mode(CompilationMode::LazyTranslation)
+        .consume_fuel(true);
     let engine = Engine::new(&config);
     let module = wasmi::Module::new(&engine, bytes).map_err(|_| "Wasm validation failed")?;
     if module.imports().next().is_some() {
@@ -351,6 +547,11 @@ fn invoke(bytes: &[u8], args: &[Val], outputs: &mut [Val], fuel: u64) -> Result<
 
 pub(super) fn preflight(program: &Program, backend: Backend) -> Result<()> {
     let plan = lower(program)?;
+    // Check only the selected encoding. Large literals may have made
+    // the discarded plain module too expensive. Keep the runtime meter.
+    if plan.fuel > FUEL {
+        return Err("Wasm fuel limit exceeded during preflight".into());
+    }
     if backend == Backend::WasmProcess {
         return worker::exchange(&plan.bytes, &[], &mut []);
     }
@@ -433,6 +634,168 @@ mod tests {
         assert!(invoke(&plan.bytes, &[Val::I64(0)], &mut out, 0).is_err());
         invoke(&plan.bytes, &[Val::I64(0)], &mut out, FUEL).unwrap();
         assert_eq!(out[1].i64(), Some(1));
+    }
+
+    #[test]
+    fn predicted_fuel_matches_a_fresh_engine_at_the_exact_boundary() {
+        // Cross the local-zeroing charge boundary and the one-byte
+        // function-length boundary. Include shared guards and select.
+        for count in [0, 1, 8, 9, 30] {
+            let mut src = String::from(
+                "input x: Int; input y: Int; input b: Bool;
+                 reveal if b { x } else { y } to r;
+                 reveal (!b || x < y) && x != 9223372036854775807 to r;",
+            );
+            for k in 0..count {
+                src.push_str(&format!("reveal x >= {k} to r; reveal x >= {k} to r;"));
+            }
+            let program = parser(&src).unwrap().program().unwrap();
+            let plan = lower(&program).unwrap();
+            let mut out = vec![Val::I64(0); 2 * program.releases.len()];
+            for b in [0, 1] {
+                let args = [Val::I64(i64::MIN), Val::I64(i64::MAX), Val::I64(b)];
+                invoke(&plan.bytes, &args, &mut out, plan.fuel).unwrap();
+                assert!(invoke(&plan.bytes, &args, &mut out, plan.fuel - 1).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn boolean_flags_widen_at_shared_values_and_select_boundaries() {
+        let src = "input x: Int; input y: Int; input b: Bool;
+                   let q = (x < y && x >= 0) || !b;
+                   reveal q to r;
+                   reveal if q { x == 1 && y != 2 } else { b } to r;
+                   reveal q && b to r when q;";
+        let program = parser(src).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        for x in [-1, 0, 1, 2] {
+            for y in [0, 1, 2, 3] {
+                for b in [false, true] {
+                    let args = [Val::I64(x), Val::I64(y), Val::I64(i64::from(b))];
+                    let mut results = vec![Val::I64(0); 6];
+                    invoke(&plan.bytes, &args, &mut results, FUEL).unwrap();
+                    let q = (x < y && x >= 0) || !b;
+                    let branch = if q { x == 1 && y != 2 } else { b };
+                    let expected = [true, q, true, branch, q, q && b];
+                    for (actual, bit) in results.iter().zip(expected) {
+                        assert_eq!(actual.i64(), Some(i64::from(bit)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boolean_selects_with_one_literal_match_direct_joins() {
+        let prefix = "input g: Bool; input b: Bool; ";
+        let src = format!(
+            "{prefix}reveal if g {{ b }} else {{ false }} to r;
+                         reveal if g {{ true }} else {{ b }} to r;"
+        );
+        let direct = format!("{prefix}reveal g && b to r; reveal g || b to r;");
+        let a = parser(&src).unwrap().program().unwrap();
+        let b = parser(&direct).unwrap().program().unwrap();
+        let plan = lower(&a).unwrap();
+        assert_eq!(plan.bytes, lower(&b).unwrap().bytes);
+        for g in [0, 1] {
+            for bit in [0, 1] {
+                let mut out = vec![Val::I64(0); 4];
+                invoke(&plan.bytes, &[Val::I64(g), Val::I64(bit)], &mut out, FUEL).unwrap();
+                let words: Vec<_> = out.iter().map(|v| v.i64().unwrap()).collect();
+                assert_eq!(words, [1, g & bit, 1, g | bit]);
+            }
+        }
+    }
+
+    #[test]
+    fn reversed_literal_arms_use_the_complementary_comparison() {
+        let prefix = "input x: Int; input y: Int; input b: Bool;";
+        for (op, inverse) in [
+            ("==", "!="),
+            ("!=", "=="),
+            ("<", ">="),
+            ("<=", ">"),
+            (">", "<="),
+            (">=", "<"),
+        ] {
+            for (a, b, join) in [("false", "b", "&&"), ("b", "true", "||")] {
+                let src = format!("{prefix} reveal if x {op} y {{ {a} }} else {{ {b} }} to r;");
+                let direct = format!("{prefix} reveal x {inverse} y {join} b to r;");
+                let program = parser(&src).unwrap().program().unwrap();
+                let reference = parser(&direct).unwrap().program().unwrap();
+                assert_eq!(
+                    lower(&program).unwrap().bytes,
+                    lower(&reference).unwrap().bytes
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_mirrored_presence_guard_cannot_be_reversed_for_one_use() {
+        let program = parser(
+            "input x: Int; input y: Int; input b: Bool;
+             reveal if x >= y { false } else { b } to r;
+             reveal b to r when y <= x;",
+        )
+        .unwrap()
+        .program()
+        .unwrap();
+        let plan = lower(&program).unwrap();
+        for x in [i64::MIN, 0, i64::MAX] {
+            for y in [i64::MIN, 0, i64::MAX] {
+                for b in [0, 1] {
+                    let args = [Val::I64(x), Val::I64(y), Val::I64(b)];
+                    let mut out = vec![Val::I64(0); 4];
+                    invoke(&plan.bytes, &args, &mut out, FUEL).unwrap();
+                    let words: Vec<_> = out.iter().map(|v| v.i64().unwrap()).collect();
+                    let g = i64::from(x >= y);
+                    assert_eq!(words, [1, (1 - g) & b, g, g & b]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_flags_reach_select_without_a_word_round_trip() {
+        let src = "input x: Int; input y: Int; input b: Bool;
+                   let q = x < y;
+                   reveal q to r;
+                   reveal if (q && x != 1) || y == 0 { q } else { b } to r;
+                   reveal if (b || x <= 2) && y > 0 { x } else { y } to r;
+                   reveal if true && x >= 3 { false } else { q } to r;";
+        let program = parser(src).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        // Only q needs to be extended, for its shared word local.
+        let mut extensions = 0;
+        for item in Parser::new(0).parse_all(&plan.bytes) {
+            if let Payload::CodeSectionEntry(body) = item.unwrap() {
+                for op in body.get_operators_reader().unwrap() {
+                    if matches!(op.unwrap(), Op::I64ExtendI32U) {
+                        extensions += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(extensions, 1);
+        for x in [i64::MIN, 1, 2, 3, i64::MAX] {
+            for y in [-1, 0, 2, i64::MAX] {
+                for b in [false, true] {
+                    let args = [Val::I64(x), Val::I64(y), Val::I64(i64::from(b))];
+                    let mut out = vec![Val::I64(0); 8];
+                    invoke(&plan.bytes, &args, &mut out, FUEL).unwrap();
+                    let values: Vec<_> = out.iter().map(|v| v.i64().unwrap()).collect();
+                    let q = x < y;
+                    let a = if (q && x != 1) || y == 0 { q } else { b };
+                    let n = if (b || x <= 2) && y > 0 { x } else { y };
+                    assert_eq!(
+                        values,
+                        [1, q as i64, 1, a as i64, 1, n, 1, (q && x < 3) as i64]
+                    );
+                }
+            }
+        }
     }
 
     #[test]

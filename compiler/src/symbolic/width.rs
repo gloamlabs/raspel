@@ -56,6 +56,7 @@ fn patterns(group: &HashSet<LiteralTest>, ty: Ty, math_int: bool) -> u64 {
 
 // Upper bound on the number of tuples, represented as factor * 2^scale.
 // Keeping the cardinality avoids rounding each component to whole bits.
+#[derive(Clone, Copy)]
 pub(super) struct Bound {
     factor: u64,
     scale: u64,
@@ -85,6 +86,16 @@ impl Bound {
         }
     }
 
+    // Multiply by (1 + enabled), rounding the extra outcome upward
+    // to a full unit of the current scale. Never wrap a full factor.
+    fn multiply_optional(&mut self, enabled: Self) {
+        self.scale = self.scale.saturating_add(enabled.scale);
+        match enabled.factor.checked_add(1) {
+            Some(n) => self.multiply(n),
+            None => self.scale = self.scale.saturating_add(64),
+        }
+    }
+
     fn bits(&self) -> u64 {
         self.scale
             .saturating_add(u64::from(u64::BITS - (self.factor - 1).leading_zeros()))
@@ -96,6 +107,23 @@ impl Bound {
         }
         let n = usize::try_from(self.factor).unwrap_or(usize::MAX);
         cap.min(n.saturating_mul(1usize << self.scale))
+    }
+}
+
+// Each group is counted across the full source domain, even if the
+// baseline or a guard happens to restrict it further.
+#[derive(Default)]
+struct LiteralGroups(BTreeMap<usize, HashSet<LiteralTest>>);
+
+impl LiteralGroups {
+    fn insert(&mut self, (source, test): (usize, LiteralTest)) {
+        self.0.entry(source).or_default().insert(test);
+    }
+
+    fn charge(&self, bound: &mut Bound, program: &Program, math_int: bool) {
+        for (&source, group) in &self.0 {
+            bound.multiply(patterns(group, program.code[source].ty, math_int));
+        }
     }
 }
 
@@ -141,6 +169,14 @@ impl Values {
             _ => return None,
         };
         Some((self.number(source), test))
+    }
+
+    // An ordered choice has exactly the truth value of one comparison.
+    // Use that comparison for counting only. Keep the original registers
+    // for presence, baseline knowledge and exact witness queries.
+    fn counted_test(&self, program: &Program, id: usize) -> Option<(usize, LiteralTest)> {
+        let selected = self.ordered_choice(program, id).unwrap_or(id);
+        self.literal_test(program, selected)
     }
 
     pub(super) fn cut(&self, program: &Program, id: usize) -> Option<(usize, i128)> {
@@ -224,6 +260,106 @@ impl Values {
         self.bound(program, baseline, columns, math_int).bits()
     }
 
+    // Values fixed in each cell of this baseline. Unlike the sizes used
+    // for sequential charging, this closure never includes paid answers.
+    // It follows dependencies forward only, even for a known compound fact.
+    fn fixed_by(&self, program: &Program, baseline: &[usize]) -> Vec<bool> {
+        let mut fixed = vec![false; program.code.len()];
+        for &id in baseline {
+            fixed[self.number(id)] = true;
+        }
+        for (id, inst) in program.code.iter().enumerate() {
+            if id == self.number(id)
+                && (inst.op.starts_with("const ")
+                    || (!inst.args.is_empty() && inst.args.iter().all(|&a| fixed[self.number(a)])))
+            {
+                fixed[id] = true;
+            }
+        }
+        fixed
+    }
+
+    // Compare two covers of the same paid Boolean tuple. The first
+    // counts bare literal tests jointly and other Booleans separately.
+    // The second also counts masked tests together with their exact
+    // guard. An inactive group has one fixed vector. An active group
+    // has at most the product of its source pattern counts.
+    fn charge_booleans(
+        &self,
+        program: &Program,
+        baseline: &[usize],
+        paid: &[usize],
+        initial: Bound,
+        math_int: bool,
+    ) -> Bound {
+        let mut fixed = None;
+        let mut shared = LiteralGroups::default();
+        let mut guarded = BTreeMap::<usize, LiteralGroups>::new();
+        let mut covered = HashSet::new();
+        for &id in paid {
+            let inst = &program.code[id];
+            let [guard, value, pad] = *inst.args.as_slice() else {
+                continue;
+            };
+            if inst.op != "select" || !program.code[pad].op.starts_with("const ") {
+                continue;
+            }
+            if let Some(test) = self.counted_test(program, value) {
+                let key = self.number(guard);
+                let known = fixed.get_or_insert_with(|| self.fixed_by(program, baseline));
+                if known[key] {
+                    // In each baseline cell the mask either passes the
+                    // test or yields a constant. Counting the joint tests
+                    // covers both, even across different fixed guards.
+                    shared.insert(test);
+                } else {
+                    // A fixed test can still disclose presence. Keep the
+                    // guard group even if it has no varying tests.
+                    let group = guarded.entry(key).or_default();
+                    if !known[self.number(value)] {
+                        group.insert(test);
+                    }
+                }
+                covered.extend([key, id]);
+            }
+        }
+
+        // Only the guard and masked result can be covered by a group.
+        // An independently observed comparison still needs its own charge.
+        let count = |skip: &HashSet<usize>, mut tests: LiteralGroups| {
+            let mut bound = initial;
+            for &id in paid {
+                if skip.contains(&id) {
+                    continue;
+                }
+                if let Some(test) = self.counted_test(program, id) {
+                    tests.insert(test);
+                } else {
+                    bound.scale = bound.scale.saturating_add(1);
+                }
+            }
+            tests.charge(&mut bound, program, math_int);
+            bound
+        };
+        let plain = count(&HashSet::new(), LiteralGroups::default());
+        if covered.is_empty() {
+            return plain;
+        }
+
+        let mut bound = count(&covered, shared);
+        for group in guarded.values() {
+            let mut enabled = Bound::ONE;
+            group.charge(&mut enabled, program, math_int);
+            bound.multiply_optional(enabled);
+        }
+        // Budget proofs use bits. Exact searches use the capped count.
+        if (bound.bits(), bound.capped(usize::MAX)) < (plain.bits(), plain.capped(usize::MAX)) {
+            bound
+        } else {
+            plain
+        }
+    }
+
     pub(super) fn bound(
         &self,
         program: &Program,
@@ -245,8 +381,7 @@ impl Values {
         // only if it cannot be reconstructed from the baseline, constants
         // and earlier paid values. Learning a result never marks its inputs.
         let mut bound = Bound::ONE;
-        // Stable group order makes any upward rounding reproducible.
-        let mut tests = BTreeMap::<usize, HashSet<LiteralTest>>::new();
+        let mut booleans = Vec::new();
         for (id, inst) in program.code.iter().enumerate() {
             if id != class[id] || sizes[id] == Some(1) {
                 continue;
@@ -263,12 +398,7 @@ impl Values {
             }
             if requested[id] {
                 match inst.ty {
-                    Ty::Bool => match self.literal_test(program, id) {
-                        Some((source, test)) => {
-                            tests.entry(source).or_default().insert(test);
-                        }
-                        None => bound.scale = bound.scale.saturating_add(1),
-                    },
+                    Ty::Bool => booleans.push(id),
                     Ty::Int | Ty::Text => match sizes[id] {
                         Some(n) => bound.multiply(n),
                         None if inst.ty == Ty::Int && !math_int => {
@@ -280,10 +410,7 @@ impl Values {
                 sizes[id] = Some(1);
             }
         }
-        for (&source, group) in &tests {
-            bound.multiply(patterns(group, program.code[source].ty, math_int));
-        }
-        bound
+        self.charge_booleans(program, baseline, &booleans, bound, math_int)
     }
 }
 
@@ -443,6 +570,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn optional_counts_round_up_at_the_factor_limit() {
+        let mut full = Bound::ONE;
+        full.multiply_optional(Bound {
+            factor: u64::MAX,
+            scale: 0,
+        });
+        assert_eq!((full.factor, full.scale), (1, 64));
+        let mut scaled = Bound::ONE;
+        scaled.multiply_optional(full);
+        assert_eq!(scaled.bits(), 65);
+        assert_eq!(scaled.capped(17), 17);
+    }
+
+    #[test]
+    fn masked_tests_cover_all_baselines_and_subsets() {
+        let graph = parser(
+            "input x: Int; input g: Bool; input h: Bool;
+             reveal g to r; reveal h to r;
+             reveal x >= 1 to r when g; reveal 2 <= x to r when g;
+             reveal x >= 1 to r;
+             reveal if h { x == 1 } else { true } to r;
+             reveal if g { x >= 1 } else { h } to r;",
+        )
+        .unwrap()
+        .program()
+        .unwrap();
+        let values = Values::new(&graph);
+        let ids = |mask: usize| {
+            graph
+                .releases
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, r)| r.reg)
+                .collect::<Vec<_>>()
+        };
+        let mut rows = Vec::new();
+        for x in 0..=2 {
+            for g in [false, true] {
+                for h in [false, true] {
+                    let row = [
+                        g,
+                        h,
+                        g && x >= 1,
+                        g && x >= 2,
+                        x >= 1,
+                        !h || x == 1,
+                        if g { x >= 1 } else { h },
+                    ];
+                    rows.push(
+                        row.iter()
+                            .enumerate()
+                            .fold(0usize, |v, (i, &b)| v | (usize::from(b) << i)),
+                    );
+                }
+            }
+        }
+        for base in 0..128 {
+            for trace in 0..128 {
+                let cap = values
+                    .bound(&graph, &ids(base), &ids(trace), false)
+                    .capped(rows.len());
+                let mut cells = [0u128; 128];
+                for &row in &rows {
+                    cells[row & base] |= 1 << (row & trace);
+                    assert!(
+                        cells[row & base].count_ones() as usize <= cap,
+                        "{base} {trace}"
+                    );
+                }
+            }
+        }
+        // Two ordered cuts give three present vectors plus one absence.
+        assert_eq!(values.bound(&graph, &[], &ids(0b1101), false).capped(17), 4);
+        // With g fixed, at most three vectors remain. Sharing the first
+        // comparison with an unmasked release adds no further pattern.
+        assert_eq!(
+            values
+                .bound(&graph, &ids(1), &ids(0b11101), false)
+                .capped(17),
+            3
+        );
+        // Knowing the test instead still leaves two distinct tag values.
+        assert_eq!(
+            values
+                .bound(&graph, &ids(0b10000), &ids(0b101), false)
+                .capped(17),
+            2
+        );
     }
 
     #[test]
