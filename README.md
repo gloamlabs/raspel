@@ -1,14 +1,39 @@
-# Raspel
+<p align="center">
+  <a href="https://raspel.org">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="brand/logo/raspel-lockup-dark.svg">
+      <img alt="Raspel" src="brand/logo/raspel-lockup-light.svg" width="240">
+    </picture>
+  </a>
+</p>
 
-**Raspel is a privacy-native programming language for humans and AI agents.**
+<p align="center"><strong>The privacy-native programming language for humans and AI agents.</strong></p>
 
-[raspel.org](https://raspel.org) · [raspel.dev](https://raspel.dev)
+<p align="center">
+  <a href="https://raspel.org">Website</a>
+  &nbsp;·&nbsp;
+  <a href="#try-raspel">Quickstart</a>
+  &nbsp;·&nbsp;
+  <a href="#documentation">Docs</a>
+  &nbsp;·&nbsp;
+  <a href="paper/whitepaper/raspel.pdf">Whitepaper</a>
+  &nbsp;·&nbsp;
+  <a href="examples">Examples</a>
+</p>
 
-[Compiler](compiler/README.md) · [Runtime](docs/runtime.md) · [Persistent disclosure](docs/persistent.md) · [Adaptive questions](docs/adaptive.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Whitepaper](paper/whitepaper/raspel.pdf) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/home-dark.webp">
+  <img alt="The raspel.org home page: a recorded run of the capabilities example, with its code and output" src="assets/readme/home-light.webp">
+</picture>
 
 A program can reveal a secret without ever sending it. Two ordinary answers can give it away.
 
 Raspel makes disclosure part of the program. You describe who can learn what, which facts must stay private, and how much information can accumulate across calls. The same rules apply to an agent using tools, a wallet interacting with several apps, or a service sharing records with a partner.
+
+> [!NOTE]
+> Raspel is a research preview. The local runtime keeps inputs and messages in plaintext, so use synthetic data. [What runs today](#what-runs-today) sets out the current limits.
 
 ## Two answers, one secret
 
@@ -32,29 +57,23 @@ In the [example schedule](examples/schedule.rsp), every building has both teams.
 
 Raspel accepts each answer in isolation. Once facilities knows the building, the next answer would let the two recipients identify the team. Raspel rejects it, even though the pair fits the two-bit budget.
 
-## Check what accumulates across programs
+## Try Raspel
 
-The [Rust session checker](compiler/README.md#check-multiple-programs-in-one-session) can link programs over the same symbolic inputs. It proves when repeating an answer in different words adds zero information. It can also reject a second program that would reveal too much in combination with the first.
+The separate session checker runs on Python 3.9+ with no third-party dependencies. From the repository root, run these commands in a POSIX shell.
 
-In the [age example](examples/session), two applications ask whether a person is at least 18 and at least 21. Together the answers distinguish three age ranges. A one-bit group budget allows two. Raspel can find a violating triple of ages over all nonnegative integers without reading a person's age.
-
-## Enforce a release locally
-
-The [Rust runtime](compiler/README.md#local-runtime) checks the proposed program against previous disclosures before making its answers available. A trusted host can prepare a question in advance and commit it without invoking the solver again. If another release commits first, the approval expires.
-
-With [`runtime init --backend wasm`](docs/wasm.md), each release runs in an import-free WebAssembly module alongside the Rust evaluator. The host compares every message and omission before committing. Rust retains control of grants, recipients and disclosure history.
-
-The local prototype stores fixed inputs and committed messages in a private plaintext directory. Use synthetic data. [Read the runtime model](docs/runtime.md) for the trust boundary and recovery rules.
-
-## Limit each program’s authority
-
-A merchant may be allowed to learn both payment coverage and loyalty status. A checkout program granted only `coverage` may release the first fact. Even a constant message sent only to members would disclose the second fact through silence.
-
-```text
-reveal balance >= price to merchant via coverage;
+```sh
+session=$(mktemp -d)
+python3 raspel.py init examples/schedule.rsp "$session/demo.sqlite"
+python3 raspel.py step "$session/demo.sqlite" building facilities
+python3 raspel.py step "$session/demo.sqlite" shift scheduler
 ```
 
-The host supplies the grant separately. The checker applies the channel's rules, its parent budgets and the recipient's overall policy. [Run the example](compiler/README.md#capability-enforcement) or read the [capability design](docs/capabilities.md).
+The last command intentionally exits with status 1. The first observation remains recorded.
+
+```text
+shared | step 1.000 | total 2.000/2 bits | delta 1.000 | DENY preserve team failed: at a, support is ruled out
+REJECTED | state unchanged
+```
 
 ## Compile a program
 
@@ -78,23 +97,29 @@ python3 raspelc.py build examples/programs/dispatch.rsp examples/programs/dispat
 
 The output is a local native simulator. It contains the declared input cases and prints all recipient records for debugging. Use synthetic data. The compiler verifies each native trace before installing the executable.
 
-## Try Raspel
+## Limit each program’s authority
 
-The separate session checker runs on Python 3.9+ with no third-party dependencies. From the repository root, run these commands in a POSIX shell.
-
-```sh
-session=$(mktemp -d)
-python3 raspel.py init examples/schedule.rsp "$session/demo.sqlite"
-python3 raspel.py step "$session/demo.sqlite" building facilities
-python3 raspel.py step "$session/demo.sqlite" shift scheduler
-```
-
-The last command intentionally exits with status 1. The first observation remains recorded.
+A merchant may be allowed to learn both payment coverage and loyalty status. A checkout program granted only `coverage` may release the first fact. Even a constant message sent only to members would disclose the second fact through silence.
 
 ```text
-shared | step 1.000 | total 2.000/2 bits | delta 1.000 | DENY preserve team failed: at a, support is ruled out
-REJECTED | state unchanged
+reveal balance >= price to merchant via coverage;
 ```
+
+The host supplies the grant separately. The checker applies the channel's rules, its parent budgets and the recipient's overall policy. [Run the example](compiler/README.md#capability-enforcement) or read the [capability design](docs/capabilities.md).
+
+## Check what accumulates across programs
+
+The [Rust session checker](compiler/README.md#check-multiple-programs-in-one-session) can link programs over the same symbolic inputs. It proves when repeating an answer in different words adds zero information. It can also reject a second program that would reveal too much in combination with the first.
+
+In the [age example](examples/session), two applications ask whether a person is at least 18 and at least 21. Together the answers distinguish three age ranges. A one-bit group budget allows two. Raspel can find a violating triple of ages over all nonnegative integers without reading a person's age.
+
+## Enforce a release locally
+
+The [Rust runtime](compiler/README.md#local-runtime) checks the proposed program against previous disclosures before making its answers available. A trusted host can prepare a question in advance and commit it without invoking the solver again. If another release commits first, the approval expires.
+
+With [`runtime init --backend wasm`](docs/wasm.md), each release runs in an import-free WebAssembly module alongside the Rust evaluator. The host compares every message and omission before committing. Rust retains control of grants, recipients and disclosure history.
+
+The local prototype stores fixed inputs and committed messages in a private plaintext directory. Use synthetic data. [Read the runtime model](docs/runtime.md) for the trust boundary and recovery rules.
 
 ## Explore the language
 
@@ -113,12 +138,55 @@ The [type and effect calculus](docs/type-effects.md) explains why a branch can l
 
 Fetch the locked compiler dependencies once with `cargo fetch --locked --manifest-path compiler/Cargo.toml`. Run `cargo test --locked --offline --manifest-path compiler/Cargo.toml` and `python3 -m unittest discover -s tests -v` to exercise both layers. The symbolic integration tests require Z3 on your PATH or an absolute executable path in `RASPEL_Z3`.
 
-## Papers and design
+## Documentation
+
+Start with the compiler guide, then read the design notes in order. Every note is also published, with Raspel code coloured, at [raspel.org/docs](https://raspel.org/docs/).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/docs-dark.webp">
+  <img alt="A design note on raspel.org with coloured Raspel policy code" src="assets/readme/docs-light.webp">
+</picture>
+
+| | Read | What it covers |
+| --- | --- | --- |
+| Guide | [Compiler guide](compiler/README.md) | Prove, build, check sessions and run the local runtime with raspelc. |
+| Guide | [Finite checker](docs/checker.md) | The Python reference model: worlds, views, budgets and weighted lift. |
+| 01 | [Type and effect calculus](docs/type-effects.md) | How a type system can summarize what a program reveals. |
+| 02 | [Symbolic disclosure](docs/symbolic.md) | Z3 checks authority and budgets over every legal input. |
+| 03 | [Persistent disclosure](docs/persistent.md) | Histories across runs, and when a step can be safely forgotten. |
+| 04 | [Adaptive disclosure](docs/adaptive.md) | Follow-up questions, guards, stopping and silence. |
+| 05 | [Runtime enforcement](docs/runtime.md) | Prepare, commit and read verified releases on fixed inputs. |
+| 06 | [Capabilities](docs/capabilities.md) | Grants, parent budgets, confinement and revocation. |
+| 07 | [WebAssembly evaluation](docs/wasm.md) | An import-free Wasm backend cross-checked against Rust. |
+| 08 | [Process isolation](docs/process-isolation.md) | Wasm validation and execution in one-shot macOS workers. |
+| 09 | [External effects](docs/effects.md) | Disclosure budgets and attempt limits for physical actions. |
+| 10 | [Native compilation](docs/native.md) | LLVM objects, and optimizations proved to keep every answer. |
+|  | [Known guards](docs/known-guards.md) | Specialize native release paths only when every scope already knows the guard. |
+
+## Papers
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/paper-dark.webp">
+  <img alt="The whitepaper page on raspel.org" src="assets/readme/paper-light.webp">
+</picture>
 
 The [whitepaper](paper/whitepaper/raspel.pdf) sets out the finite 0.3 model with every result labelled by status: established, prior work, the project's own, proved, tested, implemented, proposed or conjecture. Its LaTeX source and figure scripts are in [paper/whitepaper](paper/whitepaper). The [design notes](docs) cover the compiler, runtime and native output that came later.
 
-The visual identity and its sources are described in [DESIGN.md](DESIGN.md). The website lives in [site](site).
+The [foundations paper](output/pdf/foundations.pdf), *Disclosure as a computational resource*, is also [readable online](paper/foundations.md).
+
+## The website
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/phones-dark.webp">
+  <img alt="raspel.org on a phone: the home page, a design note and the whitepaper" src="assets/readme/phones-light.webp">
+</picture>
+
+[raspel.org](https://raspel.org) and [raspel.dev](https://raspel.dev) are built from this repository. The website lives in [site](site). The visual identity and its sources are described in [DESIGN.md](DESIGN.md).
 
 ## License
 
 Raspel is released under the [MIT License](LICENSE).
+
+<br>
+
+<p align="center"><sub>Built by <a href="https://github.com/gloamlabs">Gloam Labs</a></sub></p>
