@@ -1,0 +1,17 @@
+\begin{tikzpicture}[font=\sffamily\small,
+  box/.style={draw=rink,line width=.6pt,fill=white,align=left,inner sep=6pt,text width=3.4cm},
+  ok/.style={box,draw=rblue},
+  bad/.style={box,draw=rwitness,line width=1pt},
+  arr/.style={-{Stealth[length=5pt]},rsteel,line width=.7pt}]
+\node[box] (s) at (0,0) {\textbf{Store} $\sigma$\\[2pt]\footnotesize individual histories};
+\node[box] (c) at (6,0) {\textbf{Candidate} $\sigma'$\\[2pt]\footnotesize $\sigma'(i)=\sigma(i)\vee E$, $i\in R$};
+\node[box,text width=4.2cm] (k) at (11.6,0) {\textbf{Check every scope} $Q$\\[2pt]\footnotesize $J\preceq B\vee A$, $m(J\mid B)\le 2^k$,\\ $\mathcal{V}_J=\mathcal{V}_B$, $L(S;J\mid B)\le r$};
+\node[ok] (a) at (8.8,-2.6) {\textbf{Accept}: install $\sigma'$};
+\node[bad] (r) at (14.2,-2.6) {\textbf{Reject}: keep $\sigma$};
+\draw[arr] (s) -- node[above,font=\sffamily\footnotesize,text=rsteel] {proposal $(E,R)$} (c);
+\draw[arr] (c) -- (k);
+\draw[arr] (k.south) ++(-1,0) |- node[pos=.25,left,font=\sffamily\footnotesize,text=rsteel] {all pass} (a.east);
+\draw[arr] (k.south) ++(1,0) -- node[right,font=\sffamily\footnotesize,text=rsteel] {any fails} (r.north -| 12.6,0);
+\draw[arr] (a.west) -| (s.south);
+\draw[arr,dashed] (r.south) -- ++(0,-.5) -| ([xshift=-6pt]s.south);
+\end{tikzpicture}

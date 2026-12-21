@@ -1,0 +1,20 @@
+\begin{tikzpicture}[font=\sffamily\small,x=1cm,y=1cm,
+  nd/.style={draw=rink,line width=.6pt,fill=white,minimum width=1.3cm,minimum height=.6cm,inner sep=2pt},
+  hot/.style={nd,draw=rwitness,line width=1.2pt,text=rwitness},
+  lab/.style={text=rsteel,font=\sffamily\footnotesize,fill=white,inner sep=1pt}]
+\node[nd] (p) at (0,0) {50\%};
+\node[nd] (y) at (3.6,1.5) {75\%};
+\node[nd] (n) at (3.6,-1.5) {25\%};
+\node[hot] (yy) at (7.4,2.25) {90\%};
+\node[nd] (yn) at (7.4,.75) {50\%};
+\node[nd] (ny) at (7.4,-.75) {50\%};
+\node[hot] (nn) at (7.4,-2.25) {10\%};
+\foreach \a/\b/\l in {p/y/yes,p/n/no,y/yy/yes,y/yn/no,n/ny/yes,n/nn/no}
+  \draw[rsteel,line width=.6pt] (\a) -- node[lab,midway] {\l} (\b);
+\foreach \n/\m in {yy/{5/16},yn/{3/16},ny/{3/16},nn/{5/16}}
+  \node[anchor=west,text=rsteel] at ($(\n.east)+(.5,0)$) {$\m$};
+\node[text=rsteel,font=\sffamily\scriptsize\bfseries] at (0,3.1) {PRIOR};
+\node[text=rsteel,font=\sffamily\scriptsize\bfseries] at (3.6,3.1) {ONE READING};
+\node[text=rsteel,font=\sffamily\scriptsize\bfseries] at (7.4,3.1) {TWO READINGS};
+\node[text=rsteel,font=\sffamily\scriptsize\bfseries] at (9.3,3.1) {MASS};
+\end{tikzpicture}

@@ -1,0 +1,19 @@
+\begin{tikzpicture}[font=\sffamily\small,
+  b/.style={draw=rink,line width=.6pt,fill=white,align=left,inner sep=5pt,text width=2.9cm,minimum height=1.55cm},
+  hot/.style={b,draw=rblue,line width=1pt},
+  p/.style={b,dashed,draw=rsteel},
+  arr/.style={-{Stealth[length=5pt]},rsteel,line width=.7pt}]
+\node[anchor=west,text=rblue,font=\sffamily\scriptsize\bfseries] at (-1.6,1.25) {IMPLEMENTED: 0.3 REFERENCE CHECKER};
+\node[b]   (m) at (0,0)   {\textbf{Model}\\\footnotesize worlds, weights, views, scopes};
+\node[b]   (q) at (3.7,0) {\textbf{Parser}\\\footnotesize declarations, parse\_model};
+\node[hot] (j) at (7.4,0) {\textbf{Release judgment}\\\footnotesize join, branches, split, eliminated, measure};
+\node[b]   (st) at (11.1,0) {\textbf{Session store}\\\footnotesize SQLite, serialized};
+\draw[arr] (m) -- (q); \draw[arr] (q) -- (j); \draw[arr] (j) -- (st);
+\node[anchor=west,text=rsteel,font=\sffamily\scriptsize\bfseries] at (-1.6,-1.75) {PROPOSED: COMPILER DIRECTION, NOT IMPLEMENTED};
+\node[p] (src) at (0,-3) {\textbf{Source}\\\footnotesize functions, effects, observer types};
+\node[p] (inf) at (3.7,-3) {\textbf{View inference}\\\footnotesize summary $U$ finer than transcript $X$};
+\node[p] (cc) at (7.4,-3) {\textbf{Contract check}\\\footnotesize same judgment on $U$};
+\node[p] (rt) at (11.1,-3) {\textbf{Runtime boundary}\\\footnotesize tools, network, wallets};
+\draw[arr,dashed] (src) -- (inf); \draw[arr,dashed] (inf) -- (cc); \draw[arr,dashed] (cc) -- (rt);
+\draw[rblue,line width=.7pt,dotted] (j.south) -- node[right,font=\sffamily\scriptsize,text=rblue] {oracle} (cc.north);
+\end{tikzpicture}
