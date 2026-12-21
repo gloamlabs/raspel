@@ -4,16 +4,16 @@ This local comparison uses the [Rootbit 3.5 range replay](https://github.com/SrM
 
 ## Local results
 
-Across all 14 operations, Raspel used **6.62% fewer compute units on average** on accepted calls in the published corpus. A second draw after freezing both ELFs measured **6.61% fewer**. Each operation contributes 10,000 calls per lane. The [challenge](https://github.com/SrMessiSOL/rootbit/blob/ec5fd4d5fce63b28d5b73841d6b2885266edd277/CHALLENGE.md) scores accepted calls by arithmetic mean. Failures have their own table entries.
+Across all 14 operations, Raspel used **7.54% fewer compute units on average** on accepted calls in the published corpus. A second draw after freezing both ELFs measured **7.53% fewer**. Each operation contributes 10,000 calls per lane. The [challenge](https://github.com/SrMessiSOL/rootbit/blob/ec5fd4d5fce63b28d5b73841d6b2885266edd277/CHALLENGE.md) scores accepted calls by arithmetic mean. Failures have their own table entries.
 
 | Corpus and lane | Raspel mean CU | Rootbit mean CU | Raspel P95 / max | Rootbit P95 / max | Raspel lower / tied / higher |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Published inputs](paired.json), accepted | 130.698 | 139.963 | 342 / 534 | 359 / 616 | 127,203 / 1,588 / 11,209 |
+| [Published inputs](paired.json), accepted | 129.413 | 139.963 | 338 / 534 | 359 / 616 | 127,203 / 1,588 / 11,209 |
 | Published inputs, rejected | 54.865 | 58.247 | 158 / 211 | 171 / 223 | 120,158 / 1,540 / 18,302 |
-| [Second draw](holdout.json), accepted | 130.712 | 139.967 | 342 / 488 | 360 / 564 | 127,211 / 1,639 / 11,150 |
+| [Second draw](holdout.json), accepted | 129.426 | 139.967 | 338 / 488 | 360 / 564 | 127,211 / 1,639 / 11,150 |
 | Second draw, rejected | 54.875 | 58.288 | 158 / 212 | 173 / 224 | 120,425 / 1,453 / 18,122 |
 
-Raspel had a lower accepted-call mean on **14 of 14 operations** on both draws. The ELF measured **8,256 bytes** against **8,392** for Rootbit, a reduction of 136 bytes (1.62%). Individual calls vary. On the published inputs Rootbit used less compute on 11,209 accepted calls, and the two tied on 1,588.
+Raspel had a lower accepted-call mean on **14 of 14 operations** on both draws. The ELF measured **8,080 bytes** against **8,392** for Rootbit, a reduction of 312 bytes (3.72%). Individual calls vary. On the published inputs Rootbit used less compute on 11,209 accepted calls, and the two tied on 1,588.
 
 | Published accepted calls | Raspel CU | Rootbit CU | Raspel change |
 | --- | ---: | ---: | ---: |
@@ -21,9 +21,9 @@ Raspel had a lower accepted-call mean on **14 of 14 operations** on both draws. 
 | 2. Claim | 116.337 | 119.210 | -2.41% |
 | 3. Swap, input fee | 182.958 | 200.635 | -8.81% |
 | 4. Swap, output fee | 181.944 | 202.380 | -10.10% |
-| 5. Add liquidity | 347.540 | 360.148 | -3.50% |
+| 5. Add liquidity | 342.540 | 360.148 | -4.89% |
 | 6. Remove liquidity | 159.920 | 190.351 | -15.99% |
-| 7. Bonding curve buy | 280.823 | 309.038 | -9.13% |
+| 7. Bonding curve buy | 267.823 | 309.038 | -13.34% |
 | 8. Fee schedule | 147.496 | 154.227 | -4.36% |
 | 9. Vesting | 50.126 | 51.309 | -2.31% |
 | 10. Vault coverage | 49.000 | 50.000 | -2.00% |
@@ -31,6 +31,8 @@ Raspel had a lower accepted-call mean on **14 of 14 operations** on both draws. 
 | 12. Compute budget | 63.167 | 66.163 | -4.53% |
 | 13. Priority | 86.000 | 87.000 | -1.15% |
 | 14. Block limits | 51.402 | 52.849 | -2.74% |
+
+The port drops two checks that can never fire. Op 7 ran its fee correction twice; one decrement always suffices because the fee is below 1.0225x + 2 and the starting point is floor(cash / 1.0225). Op 5 required ca ≤ a and cb ≤ b, which follow from minted ≤ floor(a·e/c) and minted ≤ floor(b·e/d). Rootbit's program contains the same two checks; with both removed there too it measures 138.108 mean CU, P95 357 and 8,168 bytes on the published inputs.
 
 ### How the comparison works
 

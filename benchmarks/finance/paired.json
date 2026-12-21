@@ -17,10 +17,10 @@
     }
   },
   "raspel": {
-    "elf_bytes": 8256,
-    "elf_sha256": "7f9692a73a9232f3bdfe1a0e53033f6bfea39da848df3cb0d0375de882ecd216",
+    "elf_bytes": 8080,
+    "elf_sha256": "8188f6a2714550cad1e58400508cfc0f76f42dddc6b938426d26707766798330",
     "raw_sha256": {
-      "accepted": "2e612f929e7017d3060658c535d621a71d3c0a9c8ff9a1a01e684573a1980125",
+      "accepted": "e40c2f53db3824c2f430176062b21c51f9ad7ec44002f549354da2c64cb52ef2",
       "rejected": "067ad83715172cae87c7a133dc0c1d9c41145f3ad038cb34b6cc0d7aca4428fe"
     }
   },
@@ -35,15 +35,15 @@
       },
       "raspel": {
         "cases": 140000,
-        "total": 18297781,
-        "mean": 130.69843571428572,
-        "p95": 342,
+        "total": 18117781,
+        "mean": 129.41272142857142,
+        "p95": 338,
         "maximum": 534
       },
       "raspel_lower": 127203,
       "equal": 1588,
       "raspel_higher": 11209,
-      "raspel_mean_cu_change_percent": -6.619462
+      "raspel_mean_cu_change_percent": -7.538071
     },
     "operations": {
       "1": {
@@ -136,15 +136,15 @@
         },
         "raspel": {
           "cases": 10000,
-          "total": 3475404,
-          "mean": 347.5404,
-          "p95": 372,
-          "maximum": 394
+          "total": 3425404,
+          "mean": 342.5404,
+          "p95": 367,
+          "maximum": 389
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -3.500672
+        "raspel_mean_cu_change_percent": -4.88899
       },
       "6": {
         "rootbit": {
@@ -176,15 +176,15 @@
         },
         "raspel": {
           "cases": 10000,
-          "total": 2808233,
-          "mean": 280.8233,
-          "p95": 285,
-          "maximum": 286
+          "total": 2678233,
+          "mean": 267.8233,
+          "p95": 272,
+          "maximum": 273
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -9.129907
+        "raspel_mean_cu_change_percent": -13.336507
       },
       "8": {
         "rootbit": {
