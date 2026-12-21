@@ -190,7 +190,7 @@ button { font: inherit; color: inherit; }
 .site-header nav ul { display: flex; align-items: center; gap: 0.125rem; list-style: none; }
 .site-header nav a:not(.btn) {
   display: inline-flex; align-items: center; gap: 0.4375rem; height: 2.5rem; padding: 0 0.875rem;
-  border-radius: 999px; font-size: 0.875rem; font-weight: 500; text-decoration: none; color: var(--ink2);
+  border-radius: 8px; font-size: 0.875rem; font-weight: 500; text-decoration: none; color: var(--ink2);
   transition: color 160ms var(--ease), background-color 160ms var(--ease);
 }
 .site-header nav a:not(.btn):hover { color: var(--ink); background: color-mix(in srgb, var(--raise) 70%, transparent); }
@@ -199,7 +199,7 @@ button { font: inherit; color: inherit; }
 @media (max-width: 30rem) { .home .logo { height: 1.25rem; } .site-header nav a:not(.nav-icon) { padding: 0 0.625rem; } }
 .theme-toggle {
   position: relative; display: inline-grid; place-items: center; width: 2.5rem; height: 2.5rem;
-  border: 0; border-radius: 999px; background: none; color: var(--ink2); cursor: pointer;
+  border: 0; border-radius: 8px; background: none; color: var(--ink2); cursor: pointer;
   transition: color 160ms var(--ease), background-color 160ms var(--ease);
 }
 .theme-toggle:hover { color: var(--ink); background: color-mix(in srgb, var(--raise) 70%, transparent); }
