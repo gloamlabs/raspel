@@ -99,7 +99,10 @@ fn solve(script: &str) -> Result<String> {
         .map_err(|e| format!("cannot start Z3 ({e}). Install z3 or set RASPEL_Z3"))?;
     let mut stdin = child.stdin.take().unwrap();
     // Drain solver output concurrently even if a malformed query produces many errors.
-    let input = script.as_bytes().to_vec();
+    // Z3's incremental (push/pop) solver can answer `unknown` on small
+    // quantifier-free String queries that its non-incremental solver decides
+    // at once. Use the non-incremental core for every check.
+    let input = format!("(set-option :combined_solver.ignore_solver1 true)\n{script}").into_bytes();
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     writer

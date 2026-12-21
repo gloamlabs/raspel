@@ -2554,3 +2554,30 @@ class Symbolic(unittest.TestCase):
         self.assertIn("DENY r | strategy", self.invoke(rules, src, 1))
         self.assertIn("DENY r | preserve", self.invoke(
             rules + "preserve r x;", prefix + "reveal x to r; " * 6, 1))
+
+    def test_text_inputs_in_batched_checks_reach_a_verdict_instead_of_unknown(self):
+        # Z3's incremental solver answered unknown on these small String
+        # checks inside one push/pop batch, so a release that breaks the
+        # coalition budget was reported INCONCLUSIVE rather than denied.
+        rules = """input x0: Int;
+input x1: Int;
+input t0: Text;
+assume ((x0 >= 0) && (4 >= x0));
+assume ((x1 >= 0) && (4 >= x1));
+assume ((t0 == "a") || ((t0 == "b") || (t0 == "c")));
+observer o budget 1;
+observer p budget 2;
+coalition c o p budget 2;
+allow p (if ((x1 <= 2) || (x0 >= 1)) { (if (x1 < 3) { (x0 >= 1) } else { (x1 > 4) }) } else { (x1 < 1) });
+allow p (if ((x0 < 0) && (x1 <= 2)) { (if (x1 < 3) { x0 } else { x0 }) } else { x1 });
+allow p (if (x0 > x1) { "a" } else { t0 });
+allow c (((x1 > 2) || (x1 < 4)) || ("c" == t0));
+allow c (if (if (x1 <= 3) { (x1 <= 0) } else { (x1 >= 2) }) { "b" } else { (if (x1 > 2) { t0 } else { "b" }) });"""
+        source = """input x0: Int;
+input x1: Int;
+input t0: Text;
+stop when !((x1 >= 4));
+reveal (if (x0 > x1) { "a" } else { t0 }) to p;"""
+        result = self.invoke(rules, source, 1)
+        self.assertIn("DENY c", result)
+        self.assertNotIn("INCONCLUSIVE", result)
