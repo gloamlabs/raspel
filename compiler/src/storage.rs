@@ -84,6 +84,7 @@ fn cleanup(dir: &Path, init: bool) -> io::Result<()> {
 }
 
 pub fn create(dir: &Path) -> io::Result<File> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {

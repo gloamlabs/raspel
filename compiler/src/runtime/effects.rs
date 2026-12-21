@@ -216,6 +216,7 @@ pub(super) fn validate_receipts(routes: &Routes, ops: &[Operation]) -> Result<()
 
 // This value exists only in the process which durably reserved the effect.
 // No Clone, no serialized form, and sending consumes it.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Permit<'a> {
     endpoint: &'a Endpoint,
     byte: u8,

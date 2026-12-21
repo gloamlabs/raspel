@@ -32,10 +32,10 @@ impl Problem<'_> {
                 None if allowed => format!("minimum>={required}"),
                 None => format!("minimum<{required}"),
             };
-            println!(
+            super::say(format!(
                 "{verdict} {} | retain {required} values | {detail} (policy line {})",
                 scope.name, rule.line
-            );
+            ));
         }
         Ok(allowed)
     }

@@ -29,8 +29,40 @@ const INCONCLUSIVE: &str = "INCONCLUSIVE: solver returned unknown or timed out";
 // Runtime admission never prints solver models to the output channel.
 macro_rules! report {
     ($problem:expr, $($arg:tt)*) => {
-        if $problem.verbose { println!($($arg)*); }
+        if $problem.verbose { say(format!($($arg)*)); }
     };
+}
+
+thread_local! {
+    static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    static SOLVER: std::cell::RefCell<Option<Solver>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Answers one SMT-LIB script with the solver's standard output.
+pub type Solver = std::rc::Rc<dyn Fn(&str) -> Result<String>>;
+
+// Verbose proof lines go to standard output unless a caller captures them.
+pub(crate) fn say(line: String) {
+    CAPTURED.with(|c| match c.borrow_mut().as_mut() {
+        Some(lines) => lines.push(line),
+        None => println!("{line}"),
+    });
+}
+
+/// Run `f`, collecting the verbose proof lines it would have printed.
+pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let previous = CAPTURED.with(|c| c.borrow_mut().replace(Vec::new()));
+    let result = f();
+    let lines = CAPTURED.with(|c| std::mem::replace(&mut *c.borrow_mut(), previous));
+    (result, lines.unwrap_or_default())
+}
+
+/// Run `f` with `solver` in place of the Z3 process, on this thread only.
+pub(crate) fn with_solver<T>(solver: Solver, f: impl FnOnce() -> T) -> T {
+    let previous = SOLVER.with(|s| s.borrow_mut().replace(solver));
+    let result = f();
+    SOLVER.with(|s| *s.borrow_mut() = previous);
+    result
 }
 
 fn sort(ty: Ty) -> &'static str {
@@ -90,6 +122,13 @@ fn separation(baseline: &[usize], given: &[usize], observed: &[usize]) -> String
 
 // With no persisted child, a failed or inconclusive solver can never approve a build.
 fn solve(script: &str) -> Result<String> {
+    if let Some(solver) = SOLVER.with(|s| s.borrow().clone()) {
+        let answer = solver(script)?;
+        if answer.contains("(error ") {
+            return Err(format!("solver failure: {}", answer.trim()));
+        }
+        return Ok(answer.trim().to_string());
+    }
     let exe = env::var_os("RASPEL_Z3").unwrap_or_else(|| "z3".into());
     let mut child = Command::new(exe)
         .args(["-in", "-smt2"])

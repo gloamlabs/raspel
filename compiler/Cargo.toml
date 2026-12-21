@@ -5,6 +5,14 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+[lib]
+name = "raspel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "raspelc"
+path = "src/main.rs"
+
 [features]
 # Synthetic diagnostics only. Keep detailed worker failures out of normal builds.
 worker-diagnostics = []
