@@ -39,7 +39,7 @@ The site renders the repository; it does not copy it.
 
 ## Design rules
 
-IBM Plex Sans only, no monospace. Neutral surfaces. Blue means permitted and vermilion means denied; neither is decoration. Light and dark follow the system until a visitor picks one with the toggle. All motion respects reduced-motion settings, and every page reads without JavaScript.
+IBM Plex Sans only, no monospace. Neutral surfaces. Blue means permitted and vermilion means denied; neither is decoration. Raspel code is coloured by token (violet keywords, teal types, amber numbers, green strings) from `src/lib/raspel-syntax.mjs`, which the homepage and the docs share; docs fences are coloured only when they hold Raspel. Light and dark follow the system until a visitor picks one with the toggle. All motion respects reduced-motion settings, and every page reads without JavaScript.
 
 ## Security
 

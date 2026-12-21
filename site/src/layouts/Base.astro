@@ -105,6 +105,18 @@ const year = new Date().getFullYear();
       const onScroll = () => header.toggleAttribute("data-scrolled", window.scrollY > 8);
       onScroll();
       window.addEventListener("scroll", onScroll, { passive: true });
+      // Reveal sections once as they come into view. Only what starts below the fold is hidden,
+      // and only when the script runs, so without JavaScript or with reduced motion nothing is.
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches && "IntersectionObserver" in window) {
+        const io = new IntersectionObserver((entries) => {
+          for (const e of entries) if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
+        }, { rootMargin: "0px 0px -6% 0px", threshold: 0.08 });
+        for (const el of document.querySelectorAll<HTMLElement>(".reveal")) {
+          if (el.getBoundingClientRect().top < window.innerHeight * 0.94) continue;
+          el.classList.add("pending");
+          io.observe(el);
+        }
+      }
 
       // Theme: a saved choice wins; otherwise follow the system. The switch wipes outward from the button.
       const root = document.documentElement;

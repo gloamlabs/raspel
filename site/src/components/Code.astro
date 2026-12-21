@@ -1,30 +1,13 @@
 ---
-// Proportional code in IBM Plex Sans: keywords 600, names 400, comments in Steel.
-// Colour never decorates code; blue and vermilion are reserved for permitted and denied.
+// Proportional code in IBM Plex Sans, coloured by token (see src/lib/raspel-syntax.mjs).
+// Blue and vermilion are reserved for permitted and denied, so the syntax palette never uses them.
+import { lineToHtml } from "../lib/raspel-syntax.mjs";
 interface Props { source: string; numbers?: boolean; mark?: number[]; label?: string }
 const { source, numbers = true, mark = [], label } = Astro.props;
-
-const KEYWORDS = new Set([
-  "input", "assume", "observer", "budget", "allow", "preserve", "coalition", "capability",
-  "to", "from", "via", "let", "reveal", "request", "by", "stop", "when", "if", "else",
-  "Int", "Bool", "true", "false", "datagram", "emit",
-]);
-const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-function highlight(text: string) {
-  const out: string[] = [];
-  const re = /("(?:[^"\\]|\\.)*")|((?:\/\/|#).*$)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|(.)/g;
-  for (const m of text.matchAll(re)) {
-    if (m[1]) out.push(`<span class="t-str">${escape(m[1])}</span>`);
-    else if (m[2]) out.push(`<span class="t-com">${escape(m[2])}</span>`);
-    else if (m[3]) out.push(KEYWORDS.has(m[3]) ? `<span class="t-kw">${m[3]}</span>` : m[3]);
-    else out.push(escape(m[0]));
-  }
-  return out.join("") || "\u200b";
-}
 const lines = source.replace(/\s+$/, "").split("\n");
 ---
 <div class:list={["code", { numbered: numbers }]} aria-label={label} role={label ? "region" : undefined}>
   <pre><code>{lines.map((l, i) => (
-    <span class:list={["ln", { marked: mark.includes(i + 1) }]} data-line={i + 1} set:html={highlight(l)} />
+    <span class:list={["ln", { marked: mark.includes(i + 1) }]} data-line={i + 1} style={`--i:${i}`} set:html={lineToHtml(l)} />
   ))}</code></pre>
 </div>

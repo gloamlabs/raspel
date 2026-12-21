@@ -12,7 +12,9 @@ const { lines, label, title, note } = Astro.props;
       <span class="copy-text">Copy</span>
     </button>
   </figcaption>
-  <pre aria-label={label}><code>{lines.map((l) => <span class="sl">{l}</span>)}</code></pre>
+  <pre aria-label={label}><code>{lines.map((l) => (
+    <span class="sl">{l.split(/( +)/).map((part) => (part.trim() ? <span class="w">{part}</span> : part))}</span>
+  ))}</code></pre>
   {note && <p class="shell-note" set:html={note} />}
   <span class="sr-only" aria-live="polite"></span>
 </figure>

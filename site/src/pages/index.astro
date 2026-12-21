@@ -27,7 +27,7 @@ const featured = ["compiler", "symbolic", "persistent", "adaptive", "capabilitie
   <section class="hero">
     <div class="wrap">
       <h1 class="display">
-        Raspel is a <span class="nowrap">privacy-native</span> programming language{" "}<span class="tone">for humans and AI agents.</span>
+        The <span class="nowrap">privacy-native</span> programming language{" "}<span class="tone">for humans and AI agents.</span>
       </h1>
       <div class="hero-foot">
         <p class="lede">You write down who may learn what. Raspel checks every value your program sends out, and refuses any that would reveal more than you allowed.</p>
@@ -55,8 +55,8 @@ const featured = ["compiler", "symbolic", "persistent", "adaptive", "capabilitie
         <div class="annotated">
           <Code source={policy} label="checkout.rpl" mark={notes.map((n) => n.line)} />
           <ol class="margin-notes" aria-label="Notes on the policy">
-            {notes.map((n) => (
-              <li style={`--line:${n.line}`}><span class="note-line">Line {n.line}</span>{n.text}</li>
+            {notes.map((n, k) => (
+              <li style={`--line:${n.line};--k:${k}`}><span class="note-line">Line {n.line}</span>{n.text}</li>
             ))}
           </ol>
         </div>
@@ -106,7 +106,7 @@ const featured = ["compiler", "symbolic", "persistent", "adaptive", "capabilitie
           </ul>
           <a class="panel-go" href="/docs/">All docs<Icon name="arrow" /></a>
         </div>
-        <div class="panel panel-paper reveal">
+        <div class="panel panel-paper reveal" style="--delay:90ms">
           <a class="paper-cover" href="/paper/" aria-label="About the whitepaper" data-tilt>
             <img src={paper.cover} alt="" width="935" height="1210" loading="lazy" />
           </a>

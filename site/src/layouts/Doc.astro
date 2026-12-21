@@ -61,4 +61,23 @@ const groups = ["Guides", "Design notes"] as const;
   // Collapse the docs list on small screens; keep it open where it sits in a sidebar.
   const nav = document.querySelector<HTMLDetailsElement>(".docs-nav-toggle");
   if (nav && window.matchMedia("(max-width: 59.99rem)").matches) nav.open = false;
+
+  // On this page: mark the section being read and slide the indicator to it.
+  const list = document.querySelector<HTMLElement>(".doc-toc ul");
+  if (list) {
+    const links = [...list.querySelectorAll<HTMLAnchorElement>("a")];
+    const heads = links.map((a) => document.getElementById(decodeURIComponent(a.hash.slice(1)))).filter((h): h is HTMLElement => !!h);
+    const mark = () => {
+      const line = window.innerHeight * 0.28;
+      let i = -1;
+      heads.forEach((h, k) => { if (h.getBoundingClientRect().top <= line) i = k; });
+      links.forEach((a, k) => a.toggleAttribute("aria-current", k === i));
+      const a = links[i];
+      list.style.setProperty("--on", a ? "1" : "0");
+      if (a) { list.style.setProperty("--y", `${a.parentElement!.offsetTop}px`); list.style.setProperty("--h", `${a.offsetHeight}px`); }
+    };
+    let queued = false;
+    window.addEventListener("scroll", () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; mark(); }); } }, { passive: true });
+    mark();
+  }
 </script>
