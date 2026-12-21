@@ -4,7 +4,7 @@
 
 [raspel.org](https://raspel.org) · [raspel.dev](https://raspel.dev)
 
-[Compiler](compiler/README.md) · [Runtime](docs/runtime.md) · [Persistent disclosure](docs/persistent.md) · [Adaptive questions](docs/adaptive.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
+[Compiler](compiler/README.md) · [Runtime](docs/runtime.md) · [Persistent disclosure](docs/persistent.md) · [Adaptive questions](docs/adaptive.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Whitepaper](paper/whitepaper/raspel.pdf) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
 
 A program can reveal a secret without ever sending it. Two ordinary answers can give it away.
 
@@ -112,3 +112,13 @@ The reference checker evaluates explicit tables of possible observations. It rem
 The [type and effect calculus](docs/type-effects.md) explains why a branch can leak a fact even when neither output contains it. The [Rust compiler](compiler/README.md) checks individual programs and persistent symbolic sessions using Z3. The native examples run locally and do not enforce session histories.
 
 Fetch the locked compiler dependencies once with `cargo fetch --locked --manifest-path compiler/Cargo.toml`. Run `cargo test --locked --offline --manifest-path compiler/Cargo.toml` and `python3 -m unittest discover -s tests -v` to exercise both layers. The symbolic integration tests require Z3 on your PATH or an absolute executable path in `RASPEL_Z3`.
+
+## Papers and design
+
+The [whitepaper](paper/whitepaper/raspel.pdf) sets out the finite 0.3 model with every result labelled by status: established, prior work, the project's own, proved, tested, implemented, proposed or conjecture. Its LaTeX source and figure scripts are in [paper/whitepaper](paper/whitepaper). The [design notes](docs) cover the compiler, runtime and native output that came later.
+
+The visual identity and its sources are described in [DESIGN.md](DESIGN.md). The website lives in [site](site).
+
+## License
+
+Raspel is released under the [MIT License](LICENSE).
