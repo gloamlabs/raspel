@@ -145,13 +145,13 @@ Raspel compiles public computations directly to Solana sBPF and EVM bytecode. We
 
 | Local environment | Implementation | Mean per accepted call | P95 | Program size |
 | --- | --- | ---: | ---: | ---: |
-| LiteSVM | **Raspel** | **130.70 CU** | **342 CU** | **8,256 B** |
+| LiteSVM | **Raspel** | **129.41 CU** | **338 CU** | **8,080 B** |
 | LiteSVM | Rootbit 3.5 | 139.96 CU | 359 CU | 8,392 B |
-| EthereumJS · Cancun | **Raspel** | **32,879.14 gas** | **33,357 gas** | **2,716 B** |
+| EthereumJS · Cancun | **Raspel** | **32,870.14 gas** | **33,354 gas** | **2,656 B** |
 | EthereumJS · Cancun | Solidity | 33,272.23 gas | 33,781 gas | 3,383 B |
 | EthereumJS · Cancun | Vyper | 34,231.19 gas | 35,705 gas | 5,781 B |
 
-Sizes measure the Solana ELF or EVM runtime bytecode. EVM deployment execution used 565,866 gas for Raspel, 699,421 for Solidity and 1,179,487 for Vyper. The results cover these public programs and inputs only. Keep private inputs off-chain.
+Sizes measure the Solana ELF or EVM runtime bytecode. EVM deployment execution used 553,853 gas for Raspel, 699,421 for Solidity and 1,179,487 for Vyper. The results cover these public programs and inputs only. Keep private inputs off-chain.
 
 The [Solana report](benchmarks/finance/README.md) and [EVM report](benchmarks/evm/finance/README.md) include source, build settings, rejected calls, a second input set and reproduction commands.
 

@@ -1,9 +1,9 @@
 {
-  "node": "v24.11.1",
+  "node": "v22.24.0",
   "ethereumjsEVM": "10.1.2",
   "hardfork": "cancun",
   "casesPerOperation": 10000,
-  "workers": 8,
+  "workers": 2,
   "measurement": "Local runCall execution gas only, cold slots, no intrinsic gas or refund deduction",
   "prestate": "slots 0..5 = U64::MAX, slot 6 = constructor owner",
   "corpus": {
@@ -12,11 +12,11 @@
   },
   "builds": {
     "raspel": {
-      "creationBytes": 2743,
-      "runtimeBytes": 2716,
-      "creationSHA256": "193d23e67f600f028dbc83bc68f9e20e15f859ad67da8bbd90a5b51db320844f",
-      "runtimeSHA256": "5f334deaf7bc627fd70b1503b0484123c66ca4e1fb508adebf6cc3a2429c19f3",
-      "deploymentExecutionGas": 565866,
+      "creationBytes": 2683,
+      "runtimeBytes": 2656,
+      "creationSHA256": "04ef35fe353c2dfa03ed357a2862be8a59eaaa536cae5bfa2d03cd2691be7c12",
+      "runtimeSHA256": "c219aef90f0e031d91724fe39688dd13eea80cb0cbc854d3ad3e7ca47fae2d6d",
+      "deploymentExecutionGas": 553853,
       "fixtures": {
         "sequentialSuccesses": 3,
         "emptyReverts": 24
@@ -46,14 +46,14 @@
     }
   },
   "accepted": {
-    "rawSHA256": "8d141628b58e82d75b943a1514877b3356bb60d97a58fdf4d4505802a6121f51",
+    "rawSHA256": "9f1de25b2cc600b5b5ce6605f271880732cad2208791f70e33bd7209dcd16790",
     "aggregate": {
       "raspel": {
         "count": 140000,
-        "total": 4603079589,
-        "mean": 32879.13992142857,
+        "total": 4601819589,
+        "mean": 32870.13992142857,
         "minimum": 27347,
-        "p95": 33357,
+        "p95": 33354,
         "maximum": 34991
       },
       "solidity": {
@@ -181,11 +181,11 @@
       "5": {
         "raspel": {
           "count": 10000,
-          "total": 330085821,
-          "mean": 33008.5821,
-          "minimum": 32938,
-          "p95": 33015,
-          "maximum": 33015
+          "total": 329645821,
+          "mean": 32964.5821,
+          "minimum": 32894,
+          "p95": 32971,
+          "maximum": 32971
         },
         "solidity": {
           "count": 10000,
@@ -233,11 +233,11 @@
       "7": {
         "raspel": {
           "count": 10000,
-          "total": 333406792,
-          "mean": 33340.6792,
-          "minimum": 33313,
-          "p95": 33365,
-          "maximum": 33365
+          "total": 332586792,
+          "mean": 33258.6792,
+          "minimum": 33231,
+          "p95": 33283,
+          "maximum": 33283
         },
         "solidity": {
           "count": 10000,

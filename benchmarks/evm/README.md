@@ -25,4 +25,4 @@ To run all 280,000 [finance inputs](../finance/README.md), first prepare the cor
 FINANCE_CORPUS=tmp/finance-replay FINANCE_SAMPLES=10000 ./benchmarks/evm/run.sh
 ```
 
-Without the sample setting, a supplied corpus runs 32 inputs per operation in each lane. The test adds `signer` to a temporary copy of [full.ras](../../examples/finance/full.ras) and requires unsigned source to fail compilation. The resulting contract has 2,743 creation bytes and 2,716 runtime bytes. The [three-language finance benchmark](finance/README.md) checks all 280,000 calls per implementation and compares cold execution gas with Solidity and Vyper.
+Without the sample setting, a supplied corpus runs 32 inputs per operation in each lane. The test adds `signer` to a temporary copy of [full.ras](../../examples/finance/full.ras) and requires unsigned source to fail compilation. The resulting contract has 2,683 creation bytes and 2,656 runtime bytes. The [three-language finance benchmark](finance/README.md) checks all 280,000 calls per implementation and compares cold execution gas with Solidity and Vyper.
