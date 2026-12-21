@@ -1,0 +1,160 @@
+---
+import Base from "../layouts/Base.astro";
+import Flow from "../components/Flow.astro";
+import Code from "../components/Code.astro";
+import Shell from "../components/Shell.astro";
+import FileIcon from "../components/FileIcon.astro";
+import Icon from "../components/Icon.astro";
+import paper from "../data/paper.json";
+import { DOCS, REPO } from "../lib/docs";
+import policy from "../../../examples/capabilities/checkout.rpl?raw";
+
+// Margin notes on the policy, anchored to the lines they describe.
+const policyLines = policy.replace(/\s+$/, "").split("\n");
+const lineOf = (needle: string) => policyLines.findIndex((l) => l.includes(needle)) + 1;
+const notes = [
+  { line: lineOf("observer merchant"), text: "The merchant may learn two bits in total." },
+  { line: lineOf("capability checkout"), text: "Both features share one bit." },
+  { line: lineOf("capability coverage"), text: "Coverage alone fits." },
+  { line: lineOf("capability loyalty"), text: "Loyalty alone fits. Together they do not." },
+];
+const kb = Math.round(paper.bytes / 1024);
+const featured = ["compiler", "symbolic", "persistent", "adaptive", "capabilities", "native"].map(
+  (s) => DOCS.find((d) => d.slug === s)!,
+);
+---
+<Base>
+  <section class="hero">
+    <div class="wrap">
+      <h1 class="display">
+        Raspel is a <span class="nowrap">privacy-native</span> programming language{" "}<span class="tone">for humans and AI agents.</span>
+      </h1>
+      <div class="hero-foot">
+        <p class="lede">You write down who may learn what. Raspel checks every value your program sends out, and refuses any that would reveal more than you allowed.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="#start">Get started</a>
+          <a class="btn-text" href="/docs/">Read the docs<Icon name="arrow" /></a>
+        </div>
+      </div>
+    </div>
+    <div class="wrap wrap-wide stage-wrap">
+      <Flow />
+      <p class="stage-caption">Output recorded from raspelc 0.1.0 on <a href={`${REPO}/tree/main/examples/capabilities`}>examples/capabilities</a> with synthetic inputs. The lines illustrate the checker's partitions, one bundle per distinguishable answer. They are not a count of inputs.</p>
+    </div>
+  </section>
+
+  <section class="section" id="policy">
+    <div class="wrap policy-grid">
+      <header class="section-head reveal">
+        <h2>The policy is a file.</h2>
+        <p>Observers, the facts they may learn and their budgets in bits live next to the code. A program names the capability it speaks through, and the compiler checks every release against it, over every legal input.</p>
+        <a class="btn-text" href="/docs/capabilities/">How capabilities work<Icon name="arrow" /></a>
+      </header>
+      <figure class="file-card reveal">
+        <figcaption class="file-card-head"><FileIcon file="checkout.rpl" />checkout.rpl</figcaption>
+        <div class="annotated">
+          <Code source={policy} label="checkout.rpl" mark={notes.map((n) => n.line)} />
+          <ol class="margin-notes" aria-label="Notes on the policy">
+            {notes.map((n) => (
+              <li style={`--line:${n.line}`}><span class="note-line">Line {n.line}</span>{n.text}</li>
+            ))}
+          </ol>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="section" id="start">
+    <div class="wrap start-grid">
+      <header class="section-head reveal">
+        <h2>Run it on your machine.</h2>
+        <p>You need Rust 1.89 or later and the Z3 solver on your <code>PATH</code>. Everything runs locally, on macOS or Linux.</p>
+        <a class="btn-text" href="/docs/compiler/">Compiler guide<Icon name="arrow" /></a>
+      </header>
+      <div class="shells reveal">
+        <Shell title="Build the compiler" label="Build raspelc" lines={[
+          "git clone https://github.com/gloamlabs/raspel && cd raspel",
+          "cargo fetch --locked --manifest-path compiler/Cargo.toml",
+          "cargo build --release --offline --locked --manifest-path compiler/Cargo.toml",
+        ]} />
+        <Shell title="Answer the payment question" label="Run coverage.ras" note={`Prints <code>"covered"</code>.`} lines={[
+          "c=compiler/target/release/raspelc a=examples/capabilities d=\"$(mktemp -d)/checkout\"",
+          "printf '100\\n20\\ntrue\\n' | \"$c\" runtime init --require-capabilities \"$a/checkout.rpl\" \"$d\"",
+          "\"$c\" runtime run \"$d\" order \"$a/coverage.ras\" --grant coverage",
+          "\"$c\" runtime read \"$d\" order merchant",
+        ]} />
+        <Shell title="Try the follow-up" label="Run loyalty.ras" note={`Prints <code class="no">DENIED | no release committed</code> and exits with status 1.`} lines={[
+          "\"$c\" runtime run \"$d\" extra \"$a/loyalty.ras\" --grant loyalty",
+        ]} />
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="learn">
+    <div class="wrap">
+      <header class="section-head narrow reveal">
+        <h2>Read further.</h2>
+      </header>
+      <div class="learn-grid">
+        <div class="panel panel-docs reveal">
+          <span class="panel-top"><Icon name="book" size={18} />Documentation<span class="panel-count">{DOCS.length} pages</span></span>
+          <h3 class="panel-title">Guides and design notes, rendered from the repository.</h3>
+          <ul class="panel-list">
+            {featured.map((d) => (
+              <li><a class="pl-row" href={`/docs/${d.slug}/`}><span class="pl-n">{d.note ?? "Guide"}</span><span class="pl-t">{d.title}</span><Icon name="arrow" size={14} /></a></li>
+            ))}
+          </ul>
+          <a class="panel-go" href="/docs/">All docs<Icon name="arrow" /></a>
+        </div>
+        <div class="panel panel-paper reveal">
+          <a class="paper-cover" href="/paper/" aria-label="About the whitepaper" data-tilt>
+            <img src={paper.cover} alt="" width="935" height="1210" loading="lazy" />
+          </a>
+          <div class="paper-meta">
+            <span class="panel-top"><Icon name="paper" size={18} />Whitepaper</span>
+            <h3 class="panel-title">A computational theory of information disclosure.</h3>
+            <p class="paper-status">Edition 0.3, revision 1. Under engineering review.</p>
+            <div class="paper-actions">
+              <a class="btn btn-primary" href={paper.file} download="raspel-whitepaper.pdf"><Icon name="download" />Download PDF</a>
+              <a class="btn-text" href="/paper/">About the paper<Icon name="arrow" /></a>
+            </div>
+            <p class="paper-size">{paper.pages} pages, {kb} KB</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="limits">
+    <div class="wrap limits-grid">
+      <header class="section-head reveal">
+        <h2>What it does not claim.</h2>
+        <p>Raspel is a research preview. These are the edges of what is checked today.</p>
+      </header>
+      <ul class="limits reveal">
+        <li>The runtime keeps its policy, inputs and mailboxes in plaintext in a private directory. Use synthetic data.</li>
+        <li>Recipient names route records. They are not authentication, and a grant is not a network credential.</li>
+        <li>Timing, resource exhaustion, hostile hosts and storage rollback are outside the model.</li>
+        <li>Effect counters are local. There is no global exactly-once guarantee.</li>
+        <li>The WebAssembly backends are experimental. The macOS worker uses a deprecated system interface.</li>
+        <li>Proofs hold on the declared domain: mathematical integers with <code>--math-int</code>, signed 64-bit integers otherwise.</li>
+      </ul>
+    </div>
+  </section>
+</Base>
+
+<script>
+  // Tilt the paper cover toward the pointer. Pointer devices only, and never with reduced motion.
+  const fine = window.matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
+  for (const el of document.querySelectorAll<HTMLElement>("[data-tilt]")) {
+    if (!fine.matches) break;
+    el.addEventListener("pointermove", (e) => {
+      const r = el.getBoundingClientRect();
+      const x = (e.clientX - r.left) / r.width - 0.5;
+      const y = (e.clientY - r.top) / r.height - 0.5;
+      el.style.setProperty("--rx", `${(-y * 6).toFixed(2)}deg`);
+      el.style.setProperty("--ry", `${(x * 8).toFixed(2)}deg`);
+    });
+    el.addEventListener("pointerleave", () => { el.style.removeProperty("--rx"); el.style.removeProperty("--ry"); });
+  }
+</script>

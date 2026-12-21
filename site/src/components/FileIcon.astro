@@ -1,0 +1,23 @@
+---
+// File-type marks. A Raspel program (.ras) carries the Cut with its witness cell.
+// A policy (.rpl) carries the same cells in Steel without a witness: the frame, not the cut.
+// Anything else gets the plain page glyph.
+import Icon from "./Icon.astro";
+interface Props { file: string; size?: number }
+const { file, size = 14 } = Astro.props;
+const ext = file.split(".").pop();
+const cells: [number, number, number, number, boolean][] = [
+  [0, 0, 120, 32, false],
+  [0, 44, 54, 32, false], [66, 44, 54, 32, false],
+  [0, 88, 26.25, 32, true], [38.25, 88, 15.75, 32, false], [66, 88, 15.75, 32, false], [93.75, 88, 26.25, 32, false],
+];
+---
+{ext === "ras" || ext === "rpl" ? (
+  <svg class:list={["file-icon", `file-${ext}`]} width={size} height={size} viewBox="-8 -8 136 136" aria-hidden="true" focusable="false">
+    {cells.map(([x, y, w, h, witness]) => (
+      <rect x={x} y={y} width={w} height={h} class={witness && ext === "ras" ? "fi-witness" : "fi-cell"} />
+    ))}
+  </svg>
+) : (
+  <Icon name="paper" size={size} class="file-icon" />
+)}

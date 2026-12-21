@@ -1,0 +1,40 @@
+---
+// A block of shell commands with a copy button. Commands are proportional, like all code here.
+import Icon from "./Icon.astro";
+interface Props { lines: string[]; label: string; title?: string; note?: string }
+const { lines, label, title, note } = Astro.props;
+---
+<figure class="shell" data-copy>
+  <figcaption class="shell-head">
+    <span>{title ?? label}</span>
+    <button type="button" class="copy" aria-label={`Copy commands: ${label}`}>
+      <Icon name="copy" class="i-copy" /><Icon name="check" class="i-done" />
+      <span class="copy-text">Copy</span>
+    </button>
+  </figcaption>
+  <pre aria-label={label}><code>{lines.map((l) => <span class="sl">{l}</span>)}</code></pre>
+  {note && <p class="shell-note" set:html={note} />}
+  <span class="sr-only" aria-live="polite"></span>
+</figure>
+
+<script>
+  for (const root of document.querySelectorAll<HTMLElement>("[data-copy]")) {
+    const button = root.querySelector<HTMLButtonElement>("button.copy")!;
+    const text = button.querySelector(".copy-text")!;
+    const live = root.querySelector(".sr-only")!;
+    let t = 0;
+    button.addEventListener("click", async () => {
+      const lines = [...root.querySelectorAll(".sl")].map((n) => n.textContent ?? "");
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        root.classList.add("copied");
+        text.textContent = "Copied";
+        live.textContent = "Commands copied to the clipboard";
+      } catch {
+        text.textContent = "Select to copy";
+      }
+      clearTimeout(t);
+      t = window.setTimeout(() => { root.classList.remove("copied"); text.textContent = "Copy"; live.textContent = ""; }, 1600);
+    });
+  }
+</script>

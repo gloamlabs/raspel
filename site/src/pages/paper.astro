@@ -1,0 +1,94 @@
+---
+import Base from "../layouts/Base.astro";
+import Icon from "../components/Icon.astro";
+import paper from "../data/paper.json";
+import { REPO } from "../lib/docs";
+const kb = Math.round(paper.bytes / 1024);
+const status = [
+  ["Established", "A known result from mathematics or the literature, restated."],
+  ["Prior work", "A construction that appears in cited work."],
+  ["Raspel", "A definition or result introduced by the project."],
+  ["Proved", "A written proof appears in the paper. None is mechanized."],
+  ["Tested", "Checked exhaustively on a small finite domain."],
+  ["Implemented", "Present in the finite reference checker."],
+  ["Proposed", "A design proposal described in this edition."],
+  ["Conjecture", "Believed but not proved. Some are shown false, and say so."],
+];
+---
+<Base title="Paper" description="Raspel whitepaper: a computational theory of information disclosure. Edition 0.3, revision 1, under engineering review." section="paper">
+  <section class="paper-hero">
+    <div class="wrap paper-grid">
+      <div>
+        <p class="paper-kicker">Whitepaper, edition 0.3, revision 1</p>
+        <h1>A computational theory of information disclosure.</h1>
+        <p class="lede">The finite core of Raspel: views as partitions, budgets in bits, histories, coalitions and posterior lift, with every result labelled by its status.</p>
+        <div class="review-note" role="note">
+          <span class="mark" aria-hidden="true"></span>
+          <p><strong>Under engineering review.</strong> This edition treats the finite 0.3 model. The Rust compiler, symbolic checks, capabilities, runtime and native output came later and are described in the <a href="/docs/">design notes</a>.</p>
+        </div>
+        <div class="actions">
+          <a class="btn btn-primary" href={paper.file} download="raspel-whitepaper.pdf" type="application/pdf"><Icon name="download" />Download PDF</a>
+          <a class="btn-text" href={paper.file}>Open in the browser<Icon name="external" /></a>
+        </div>
+        <p class="paper-facts"><span>{paper.pages} pages</span><span>{kb} KB</span><span>By {paper.author}, Gloam Labs</span></p>
+      </div>
+      <div class="paper-big">
+        <a class="paper-cover" href={paper.file} aria-label="Open the whitepaper PDF" data-tilt>
+          <img src={paper.cover} alt="Title page of the Raspel whitepaper" width="935" height="1210" loading="eager" />
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap policy-grid">
+      <header class="section-head reveal">
+        <h2>The finite core, in brief.</h2>
+      </header>
+      <div class="prose reveal">
+        <p>Raspel treats disclosure as a computational resource. Every value that leaves a computation is a release to a named observer, and the language tracks what each observer, and each coalition of observers that can pool records, is able to infer.</p>
+        <p>The paper defines a finite core in which a program proposes observations and a policy limits what each recipient can learn. It derives a sequential bound on distinguishable transcripts, characterizes the state needed for exact replay across restarts, proves a lower bound on that state, and proves a safety invariant for serialized updates.</p>
+        <p>Positive world weights extend the model to correlated and randomized observations. The paper separates average information, optimal one-guess success and worst-case posterior lift, and enforces lift with exact rational arithmetic.</p>
+        <p>Revision 1 corrects the effect rule for conditionals, which was unsound as first written, and states the schedule assumption that the replay results need.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap policy-grid">
+      <header class="section-head reveal">
+        <h2>Every result carries its status.</h2>
+        <p>The paper separates established mathematics, prior work, the project's own contributions, what is implemented and what is still open.</p>
+      </header>
+      <ul class="status-list reveal">
+        {status.map(([k, v]) => <li><b>{k}</b><span>{v}</span></li>)}
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap policy-grid">
+      <header class="section-head reveal">
+        <h2>Rebuild it yourself.</h2>
+        <p>The LaTeX source, bibliography and figure scripts live in the repository. Every figure is generated from checker output.</p>
+      </header>
+      <div class="prose reveal">
+        <p>The repository also holds an introductory essay, <a href={`${REPO}/blob/main/paper/foundations.md`}>Disclosure as a computational resource</a>.</p>
+        <p class="paper-facts"><span class="hash">SHA-256 {paper.sha256}</span></p>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<script>
+  const fine = window.matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
+  for (const el of document.querySelectorAll<HTMLElement>("[data-tilt]")) {
+    if (!fine.matches) break;
+    el.addEventListener("pointermove", (e) => {
+      const r = el.getBoundingClientRect();
+      el.style.setProperty("--rx", `${(-((e.clientY - r.top) / r.height - 0.5) * 6).toFixed(2)}deg`);
+      el.style.setProperty("--ry", `${(((e.clientX - r.left) / r.width - 0.5) * 8).toFixed(2)}deg`);
+    });
+    el.addEventListener("pointerleave", () => { el.style.removeProperty("--rx"); el.style.removeProperty("--ry"); });
+  }
+</script>

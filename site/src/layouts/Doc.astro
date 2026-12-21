@@ -1,0 +1,64 @@
+---
+import "katex/dist/katex.min.css";
+import Base from "./Base.astro";
+import Icon from "../components/Icon.astro";
+import FileIcon from "../components/FileIcon.astro";
+import { DOCS, REPO, type DocEntry } from "../lib/docs";
+interface Props { doc: DocEntry; headings: { depth: number; slug: string; text: string }[] }
+const { doc, headings } = Astro.props;
+const toc = headings.filter((h) => h.depth === 2);
+const i = DOCS.findIndex((d) => d.slug === doc.slug);
+const prev = DOCS[i - 1];
+const next = DOCS[i + 1];
+const groups = ["Guides", "Design notes"] as const;
+---
+<Base title={doc.title} description={doc.summary} section="docs">
+  <div class="wrap docs-shell">
+    <aside class="docs-nav" aria-label="Docs">
+      <details class="docs-nav-toggle" open>
+        <summary>All docs<Icon name="chevron" /></summary>
+        <div class="docs-nav-groups">
+          {groups.map((g) => (
+            <div class="docs-nav-group">
+              <p>{g}</p>
+              <ul>
+                {DOCS.filter((d) => d.group === g).map((d) => (
+                  <li><a href={`/docs/${d.slug}/`} aria-current={d.slug === doc.slug ? "page" : undefined}>
+                    <span class="n">{d.note ?? ""}</span>{d.title}
+                  </a></li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </details>
+    </aside>
+    <article class="doc">
+      <header class="doc-head">
+        <p class="doc-kicker">{doc.note ? `Design note ${doc.note}` : "Guide"}</p>
+        <h1>{doc.title}</h1>
+        <p class="lede">{doc.summary}</p>
+        <a class="doc-source" href={`${REPO}/blob/main/${doc.file}`}><FileIcon file={doc.file} />{doc.file}<Icon name="external" size={14} /></a>
+      </header>
+      <div class="doc-body">
+        <slot />
+      </div>
+      <nav class="doc-pager" aria-label="Previous and next">
+        {prev ? <a href={`/docs/${prev.slug}/`}><span class="pg-k"><Icon name="back" size={14} />Previous</span><span class="pg-t">{prev.title}</span></a> : <span />}
+        {next ? <a class="next" href={`/docs/${next.slug}/`}><span class="pg-k">Next<Icon name="arrow" size={14} /></span><span class="pg-t">{next.title}</span></a> : <span />}
+      </nav>
+    </article>
+    {toc.length > 1 && (
+      <aside class="doc-toc" aria-label="On this page">
+        <p>On this page</p>
+        <ul>{toc.map((h) => <li><a href={`#${h.slug}`}>{h.text}</a></li>)}</ul>
+      </aside>
+    )}
+  </div>
+</Base>
+
+<script>
+  // Collapse the docs list on small screens; keep it open where it sits in a sidebar.
+  const nav = document.querySelector<HTMLDetailsElement>(".docs-nav-toggle");
+  if (nav && window.matchMedia("(max-width: 59.99rem)").matches) nav.open = false;
+</script>

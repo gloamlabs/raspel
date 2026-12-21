@@ -1,0 +1,48 @@
+---
+// Raspel's icon set. One grid (20 units), one stroke (1.5), square caps and mitred joins,
+// so every glyph shares the right angles of the Cut. Colour follows currentColor.
+interface Props { name: keyof typeof ICONS; size?: number; class?: string; label?: string }
+
+const ICONS = {
+  copy: { d: "M7.5 7.5h8.25v8.25H7.5z M4.25 12.5V4.25h8.25" },
+  check: { d: "M4.5 10.25l3.75 3.75 7.25-8" },
+  play: { d: "M6.5 4.75v10.5L15 10z", fill: true },
+  pause: { d: "M6 4.75h2.75v10.5H6z M11.25 4.75H14v10.5h-2.75z", fill: true },
+  replay: { d: "M4.75 10a5.25 5.25 0 1 0 1.54-3.71 M4.75 3.75v3.5h3.5" },
+  download: { d: "M10 3.75v9 M6.25 9.25L10 13l3.75-3.75 M4.25 16.25h11.5" },
+  external: { d: "M7 13l6-6 M8 7h5v5" },
+  arrow: { d: "M4.25 10h11 M11.25 6l4 4-4 4" },
+  back: { d: "M15.75 10h-11 M8.75 6l-4 4 4 4" },
+  chevron: { d: "M6.25 8.25L10 12l3.75-3.75" },
+  terminal: { d: "M4.5 6.25L8.25 10 4.5 13.75 M10.25 14h5.25" },
+  folder: { d: "M3.5 5.25h4.75l1.5 1.5h6.75v8h-13z" },
+  book: { d: "M10 6.25v9.5 M3.5 4.75h4.75L10 6.25l1.75-1.5h4.75v10h-4.75L10 16.25l-1.75-1.5H3.5z" },
+  paper: { d: "M5 3.75h6.75L15 7v9.25H5z M11.5 3.75V7.25H15 M7.75 10.25h4.5 M7.75 13h4.5" },
+  deny: { d: "M5.5 5.5l9 9 M14.5 5.5l-9 9" },
+  sun: { d: "M10 6.75a3.25 3.25 0 1 1 0 6.5a3.25 3.25 0 1 1 0-6.5z M10 2.25v1.5 M10 16.25v1.5 M2.25 10h1.5 M16.25 10h1.5 M4.52 4.52l1.06 1.06 M14.42 14.42l1.06 1.06 M4.52 15.48l1.06-1.06 M14.42 5.58l1.06-1.06" },
+  moon: { d: "M15.75 12.4A6.5 6.5 0 0 1 7.6 4.25a6.5 6.5 0 1 0 8.15 8.15z" },
+  x: { vb: "0 0 24 24", fill: true, d: "M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" },
+  hash: { d: "M8 4l-1.5 12 M13.5 4L12 16 M4.5 8h11.25 M4 12h11.25" },
+  github: {
+    vb: "0 0 16 16", fill: true,
+    d: "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z",
+  },
+} as const;
+
+const { name, size = 16, class: cls, label } = Astro.props;
+const icon = ICONS[name] as { d: string; fill?: boolean; vb?: string };
+---
+<svg
+  class:list={["icon", cls]}
+  width={size}
+  height={size}
+  viewBox={icon.vb ?? "0 0 20 20"}
+  role={label ? "img" : undefined}
+  aria-label={label}
+  aria-hidden={label ? undefined : "true"}
+  focusable="false"
+>
+  {icon.fill
+    ? <path d={icon.d} fill="currentColor" />
+    : <path d={icon.d} fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" />}
+</svg>

@@ -1,0 +1,10 @@
+{
+  "file": "/paper/raspel-whitepaper.pdf",
+  "cover": "/paper/cover.png",
+  "title": "Raspel: A Privacy-Native Programming Language for Humans and AI Agents",
+  "subject": "A Computational Theory of Information Disclosure",
+  "author": "Duke",
+  "pages": 37,
+  "bytes": 254673,
+  "sha256": "c041d244e8603992b4549a75e82951e030d537a63e985572a4b0713b68279f76"
+}

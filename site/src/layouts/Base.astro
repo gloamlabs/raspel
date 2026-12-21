@@ -1,0 +1,141 @@
+---
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/500.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "../styles/global.css";
+import Logo from "../components/Logo.astro";
+import Icon from "../components/Icon.astro";
+import GloamMark from "../components/GloamMark.astro";
+import { REPO } from "../lib/docs";
+
+interface Props { title?: string; description?: string; section?: "home" | "docs" | "paper" }
+const SENTENCE = "Raspel is a privacy-native programming language for humans and AI agents.";
+const { title, description = SENTENCE, section = "home" } = Astro.props;
+const fullTitle = title ? `${title} · Raspel` : "Raspel · A privacy-native programming language";
+const canonical = new URL(Astro.url.pathname, Astro.site);
+const card = new URL("/social-preview.png", Astro.site);
+const year = new Date().getFullYear();
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script is:inline src="/theme.js"></script>
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F6F6F4" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0A0A0A" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Raspel" />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={card} />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="640" />
+    <meta property="og:image:alt" content="Raspel. A privacy-native programming language for humans and AI agents." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@raspellang" />
+    <slot name="head" />
+  </head>
+  <body data-section={section}>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header" data-header>
+      <div class="wrap header-row">
+        <a class="home" href="/" aria-label="Raspel home"><Logo /></a>
+        <nav aria-label="Primary">
+          <ul>
+            <li><a href="/docs/" aria-current={section === "docs" ? "page" : undefined}>Docs</a></li>
+            <li><a href="/paper/" aria-current={section === "paper" ? "page" : undefined}>Paper</a></li>
+            <li><a class="nav-icon" href={REPO} aria-label="Raspel on GitHub"><Icon name="github" size={17} /></a></li>
+            <li>
+              <button type="button" class="nav-icon theme-toggle" data-theme-toggle aria-label="Switch to dark theme">
+                <Icon name="moon" class="i-moon" size={18} /><Icon name="sun" class="i-sun" size={18} />
+              </button>
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <slot />
+    </main>
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-grid">
+          <div class="footer-about">
+            <p>{SENTENCE}</p>
+            <p class="footer-credit">
+              <a href="https://github.com/gloamlabs"><GloamMark size={18} /><span>Built by Gloam Labs</span></a>
+            </p>
+          </div>
+          <div class="footer-col">
+            <p>Learn</p>
+            <ul>
+              <li><a href="/#start">Quickstart</a></li>
+              <li><a href="/docs/">Docs</a></li>
+              <li><a href="/paper/">Paper</a></li>
+              <li><a href={`${REPO}/tree/main/examples`}>Examples</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <p>Project</p>
+            <ul>
+              <li><a href={REPO}><Icon name="github" size={14} />GitHub</a></li>
+              <li><a href="https://x.com/raspellang"><Icon name="x" size={13} />@raspellang</a></li>
+              <li><a href={`${REPO}/blob/main/LICENSE`}>MIT License</a></li>
+            </ul>
+          </div>
+        </div>
+        <div class="footer-base">
+          <p>© {year} Gloam Labs. Released under the MIT License.</p>
+          <p>Research preview</p>
+        </div>
+      </div>
+      <div class="footer-mark" aria-hidden="true">
+        <Logo label="" />
+      </div>
+    </footer>
+    <script>
+      const header = document.querySelector<HTMLElement>("[data-header]")!;
+      const onScroll = () => header.toggleAttribute("data-scrolled", window.scrollY > 8);
+      onScroll();
+      window.addEventListener("scroll", onScroll, { passive: true });
+
+      // Theme: a saved choice wins; otherwise follow the system. The switch wipes outward from the button.
+      const root = document.documentElement;
+      const toggle = document.querySelector<HTMLButtonElement>("[data-theme-toggle]")!;
+      const system = window.matchMedia("(prefers-color-scheme: dark)");
+      const current = () => (root.dataset.theme as "light" | "dark" | undefined) ?? (system.matches ? "dark" : "light");
+      const label = () => toggle.setAttribute("aria-label", current() === "dark" ? "Switch to light theme" : "Switch to dark theme");
+      label();
+      system.addEventListener("change", label);
+      toggle.addEventListener("click", () => {
+        const next = current() === "dark" ? "light" : "dark";
+        const apply = () => {
+          root.dataset.theme = next;
+          try { localStorage.setItem("raspel-theme", next); } catch {}
+          label();
+        };
+        const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const doc = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void> } };
+        if (still || !doc.startViewTransition) return apply();
+        const r = toggle.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const end = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+        root.classList.add("theme-switching");
+        const t = doc.startViewTransition(apply);
+        t.ready.then(() => {
+          root.animate(
+            { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${end}px at ${x}px ${y}px)`] },
+            { duration: 380, easing: "cubic-bezier(0.16, 1, 0.3, 1)", pseudoElement: "::view-transition-new(root)" },
+          ).finished.finally(() => root.classList.remove("theme-switching"));
+        });
+      });
+    </script>
+  </body>
+</html>

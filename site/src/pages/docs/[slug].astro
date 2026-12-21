@@ -1,0 +1,19 @@
+---
+import Doc from "../../layouts/Doc.astro";
+import { DOCS } from "../../lib/docs";
+
+const modules = {
+  ...import.meta.glob("../../../../docs/*.md", { eager: true }),
+  ...import.meta.glob("../../../../compiler/README.md", { eager: true }),
+} as Record<string, any>;
+
+export function getStaticPaths() {
+  return DOCS.map((doc) => ({ params: { slug: doc.slug }, props: { doc } }));
+}
+const { doc } = Astro.props;
+const mod = modules[`../../../../${doc.file}`];
+if (!mod) throw new Error(`Missing doc source: ${doc.file}`);
+const { Content } = mod;
+const headings = mod.getHeadings();
+---
+<Doc doc={doc} headings={headings}><Content /></Doc>

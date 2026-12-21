@@ -1,0 +1,255 @@
+---
+// The recorded run, replayed. Output strings are verbatim from raspelc 0.1.0 on
+// examples/capabilities with synthetic inputs (see lib/recorded.ts). The field of lines
+// illustrates the checker's partitions: one bundle per distinguishable transcript.
+// Without JavaScript the stage renders its final state, with every line of output visible.
+import Code from "./Code.astro";
+import FileIcon from "./FileIcon.astro";
+import Icon from "./Icon.astro";
+import { RUN, WHY } from "../lib/recorded";
+import policy from "../../../examples/capabilities/checkout.rpl?raw";
+import coverage from "../../../examples/capabilities/coverage.ras?raw";
+import loyalty from "../../../examples/capabilities/loyalty.ras?raw";
+
+type O = "h" | "v";
+const W = 1200, MH = 620; // horizontal field is 1200 x 360; the vertical one is 360 x 620
+const N = 28;
+const r = (n: number) => Math.round(n * 10) / 10;
+const pt = (o: O, x: number, y: number) => (o === "h" ? `${r(x)} ${r(y)}` : `${r(y)} ${r((x * MH) / W)}`);
+const M = (o: O, x: number, y: number) => `M${pt(o, x, y)}`;
+const C = (o: O, a: number, b: number, c: number, d: number, x: number, y: number) =>
+  `C${pt(o, a, b)} ${pt(o, c, d)} ${pt(o, x, y)}`;
+const L = (o: O, x: number, y: number) => `L${pt(o, x, y)}`;
+const noise = (i: number) => { const s = Math.sin(i * 12.9898) * 43758.5453; return s - Math.floor(s); };
+
+const rows = Array.from({ length: N }, (_, i) => {
+  const t = i / (N - 1);
+  const upper = i < N / 2;
+  const s = upper ? i / (N / 2 - 1) : (i - N / 2) / (N / 2 - 1);
+  return {
+    i, upper,
+    y0: 20 + t * 320 + (noise(i) - 0.5) * 12,
+    yA: 180 + (t - 0.5) * 52,
+    y1: 180 + (t - 0.5) * 40,
+    y2: upper ? 96 + s * 30 : 234 + s * 30,
+  };
+});
+const targets = [70, 150, 210, 290];
+function field(o: O) {
+  return {
+    input: rows.map((d) => M(o, -12, d.y0) + C(o, 170, d.y0, 250, d.yA, 420, d.yA)),
+    one: rows.map((d) => M(o, 420, d.yA) + C(o, 600, d.yA, 700, d.y1, 1040, d.y1)),
+    covered: rows.filter((d) => d.upper).map((d) => M(o, 420, d.yA) + C(o, 520, d.yA, 540, d.y2, 640, d.y2) + L(o, 1040, d.y2)),
+    short: rows.filter((d) => !d.upper).map((d) => M(o, 420, d.yA) + C(o, 520, d.yA, 540, d.y2, 640, d.y2) + L(o, 1040, d.y2)),
+    proposed: targets.flatMap((yt, k) => {
+      const from = rows.filter((d) => d.upper === k < 2);
+      return [from[3], from[10]].map((d, j) =>
+        M(o, 806, d.y2) + C(o, 846, d.y2, 852, yt + (j ? 4 : -4), 900, yt + (j ? 4 : -4)));
+    }),
+    cuts: targets.map((yt) => M(o, 908, yt - 11) + L(o, 908, yt + 11)),
+  };
+}
+const H = field("h");
+const V = field("v");
+const files = [
+  { name: "coverage.ras", source: coverage, label: "coverage.ras source" },
+  { name: "loyalty.ras", source: loyalty, label: "loyalty.ras source" },
+  { name: "checkout.rpl", source: policy, label: "checkout.rpl source" },
+];
+const steps = [
+  { label: "Start", say: "Inputs are fixed. The merchant has learned nothing, so every legal input sits in one bundle." },
+  { label: "Payment", say: "coverage.ras passes. The answer splits the inputs into two bundles, covered and short, and the merchant reads covered." },
+  { label: "Follow-up", say: "loyalty.ras is refused. It would leave three distinct transcripts inside checkout's one-bit budget, which allows two. Nothing is released." },
+];
+const out = [
+  { at: 0, ...RUN[0] },
+  { at: 1, ...RUN[1] },
+  { at: 1, ...RUN[2] },
+  { at: 2, ...RUN[3] },
+];
+const why = WHY;
+---
+<section class="stage" data-step="2" data-flow data-says={JSON.stringify(steps.map((s) => s.say))} aria-label="Recorded run of examples/capabilities">
+  <div class="stage-bar">
+    <span class="stage-path"><Icon name="folder" />examples/capabilities</span>
+    <span class="stage-note">Recorded run, replayed in your browser</span>
+  </div>
+
+  <div class="field">
+    <svg class="field-svg field-h" viewBox="0 0 1200 360" aria-hidden="true" focusable="false">
+      <g class="l l-in">{H.input.map((d) => <path d={d} />)}</g>
+      <g class="l l-one">{H.one.map((d) => <path d={d} pathLength="1" />)}</g>
+      <g class="l l-two l-covered">{H.covered.map((d) => <path d={d} pathLength="1" />)}</g>
+      <g class="l l-two l-short">{H.short.map((d) => <path d={d} pathLength="1" />)}</g>
+      <g class="l l-prop">{H.proposed.map((d) => <path d={d} pathLength="1" />)}{H.cuts.map((d) => <path class="cut" d={d} />)}</g>
+      <g class="pulse p-in">{H.input.filter((_, i) => i % 4 === 1).map((d, k) => <path d={d} pathLength="1" style={`--d:${k * -0.41}s`} />)}</g>
+      <g class="pulse p-out">{H.covered.filter((_, i) => i % 3 === 1).map((d, k) => <path d={d} pathLength="1" style={`--d:${k * -0.53}s`} />)}</g>
+    </svg>
+    <svg class="field-svg field-v" viewBox="0 0 360 620" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+      <g class="l l-in">{V.input.map((d) => <path d={d} />)}</g>
+      <g class="l l-one">{V.one.map((d) => <path d={d} pathLength="1" />)}</g>
+      <g class="l l-two l-covered">{V.covered.map((d) => <path d={d} pathLength="1" />)}</g>
+      <g class="l l-two l-short">{V.short.map((d) => <path d={d} pathLength="1" />)}</g>
+      <g class="l l-prop">{V.proposed.map((d) => <path d={d} pathLength="1" />)}{V.cuts.map((d) => <path class="cut" d={d} />)}</g>
+      <g class="pulse p-in">{V.input.filter((_, i) => i % 4 === 1).map((d, k) => <path d={d} pathLength="1" style={`--d:${k * -0.41}s`} />)}</g>
+      <g class="pulse p-out">{V.covered.filter((_, i) => i % 3 === 1).map((d, k) => <path d={d} pathLength="1" style={`--d:${k * -0.53}s`} />)}</g>
+    </svg>
+
+    <p class="field-label">Every legal input</p>
+
+    <div class="gate gate-a">
+      <span class="g-name">coverage</span>
+      <span class="g-num" aria-hidden="true"><span class="v v0">1</span><span class="v v1 v2">2</span></span>
+      <span class="g-cap">of 2</span>
+      <span class="sr-only">Transcripts within the checkout budget, which allows two.</span>
+    </div>
+    <div class="gate gate-b">
+      <span class="g-name">loyalty</span>
+      <span class="g-num" aria-hidden="true"><span class="v v0">1</span><span class="v v1">2</span><span class="v v2">3</span></span>
+      <span class="g-cap">of 2</span>
+    </div>
+    <div class="budget" aria-hidden="true"><span>checkout, 1 bit, shared by both</span></div>
+
+    <div class="observer">
+      <span class="o-name">merchant</span>
+      <div class="cut-rows" aria-hidden="true">
+        <span class="row r1"><i></i></span>
+        <span class="row r2"><i class="on"></i><i></i></span>
+        <span class="row r3"><i class="w"></i><i class="w"></i><i></i><i class="w"></i></span>
+      </div>
+      <span class="o-val"><span class="v v0">Nothing yet</span><span class="v v1 v2">"covered"</span></span>
+    </div>
+  </div>
+
+  <div class="timeline">
+    <button type="button" class="play" aria-label="Play the recorded run" data-play>
+      <Icon name="play" class="i-play" /><Icon name="pause" class="i-pause" /><Icon name="replay" class="i-replay" />
+    </button>
+    <ol class="steps">
+      {steps.map((s, i) => (
+        <li><button type="button" data-goto={i} aria-current={i === 2 ? "step" : undefined}>
+          <span class="track"><span class="fill"></span></span>
+          <span class="s-label">{s.label}</span>
+        </button></li>
+      ))}
+    </ol>
+  </div>
+  <div class="panes">
+    <div class="pane code-pane">
+      <div class="tabs" role="tablist" aria-label="Example files">
+        {files.map((f, i) => (
+          <button type="button" role="tab" id={`ft-${i}`} aria-controls={`fp-${i}`} aria-selected={i === 1 ? "true" : "false"} tabindex={i === 1 ? 0 : -1} data-file={i}>
+            <FileIcon file={f.name} />{f.name}
+          </button>
+        ))}
+      </div>
+      {files.map((f, i) => (
+        <div class={`file f-${i}`} role="tabpanel" id={`fp-${i}`} aria-labelledby={`ft-${i}`} hidden={i !== 1}>
+          <Code source={f.source} label={f.label} />
+        </div>
+      ))}
+    </div>
+    <div class="pane out-pane">
+      <p class="out-head"><Icon name="terminal" />Output<span>balance 100, price 20, member true</span></p>
+      <ol class="out">
+        {out.map((o) => (
+          <li data-at={o.at}>
+            <p class="cmd"><span class="prompt" aria-hidden="true">$</span>{o.cmd}</p>
+            <p class:list={["res", o.tone]}>
+              {o.tone === "ok" && <Icon name="check" size={14} />}
+              {o.tone === "no" && <Icon name="deny" size={14} />}
+              {o.out}
+            </p>
+            {o.tone === "no" && <p class="why">Checker: {why}</p>}
+          </li>
+        ))}
+      </ol>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-say>{steps[2].say}</p>
+</section>
+
+<script>
+  const DURATION = [2600, 4600, 5600];
+  for (const stage of document.querySelectorAll<HTMLElement>("[data-flow]")) {
+    const says: string[] = JSON.parse(stage.dataset.says ?? "[]");
+    const live = stage.querySelector<HTMLElement>("[data-say]")!;
+    const play = stage.querySelector<HTMLButtonElement>("[data-play]")!;
+    const stepButtons = [...stage.querySelectorAll<HTMLButtonElement>("[data-goto]")];
+    const tabs = [...stage.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+    const panels = [...stage.querySelectorAll<HTMLElement>("[role=tabpanel]")];
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let step = 2;
+    let playing = false;
+    let timer = 0;
+    let visible = false;
+
+    const showFile = (i: number, focus = false) => {
+      tabs.forEach((t, k) => {
+        const on = k === i;
+        t.setAttribute("aria-selected", String(on));
+        t.tabIndex = on ? 0 : -1;
+        panels[k].hidden = !on;
+      });
+      if (focus) tabs[i].focus();
+    };
+    const set = (n: number, announce = true) => {
+      step = n;
+      stage.dataset.step = String(n);
+      stepButtons.forEach((b, k) => (k === n ? b.setAttribute("aria-current", "step") : b.removeAttribute("aria-current")));
+      showFile(n === 2 ? 1 : 0);
+      stage.style.setProperty("--dur", `${DURATION[n]}ms`);
+      if (announce) live.textContent = says[n];
+    };
+    const state = (s: "playing" | "paused" | "ended") => {
+      stage.dataset.play = s;
+      play.setAttribute("aria-label", s === "playing" ? "Pause the recorded run" : s === "ended" ? "Replay the recorded run" : "Play the recorded run");
+    };
+    const tick = () => {
+      clearTimeout(timer);
+      if (!playing) return;
+      timer = window.setTimeout(() => {
+        if (step < 2) { set(step + 1); tick(); }
+        else { playing = false; state("ended"); }
+      }, DURATION[step]);
+    };
+    const start = (from: number) => {
+      playing = true;
+      state("playing");
+      set(from);
+      tick();
+    };
+    const pause = () => { playing = false; clearTimeout(timer); state("paused"); };
+
+    play.addEventListener("click", () => {
+      if (playing) pause();
+      else start(stage.dataset.play === "ended" || step === 2 ? 0 : step);
+    });
+    stepButtons.forEach((b, k) => b.addEventListener("click", () => { pause(); set(k); }));
+    tabs.forEach((t, k) => {
+      t.addEventListener("click", () => { if (playing) pause(); showFile(k); });
+      t.addEventListener("keydown", (e) => {
+        const keys: Record<string, number> = { ArrowRight: k + 1, ArrowLeft: k - 1, Home: 0, End: tabs.length - 1 };
+        if (!(e.key in keys)) return;
+        e.preventDefault();
+        if (playing) pause();
+        showFile((keys[e.key] + tabs.length) % tabs.length, true);
+      });
+    });
+
+    // Autoplay once, when the stage is on screen, unless the reader prefers less motion.
+    state("ended");
+    if (!still.matches) {
+      set(0, false);
+      state("paused");
+      let started = false;
+      new IntersectionObserver((entries) => {
+        visible = entries[0].isIntersecting;
+        stage.classList.toggle("offscreen", !visible);
+        if (visible && !started) { started = true; start(0); }
+      }, { threshold: 0.35 }).observe(stage);
+      document.addEventListener("visibilitychange", () => { if (document.hidden && playing) pause(); });
+    }
+  }
+</script>

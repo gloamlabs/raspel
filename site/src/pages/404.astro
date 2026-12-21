@@ -1,0 +1,21 @@
+---
+import Base from "../layouts/Base.astro";
+import Icon from "../components/Icon.astro";
+---
+<Base title="Not found">
+  <section class="notfound">
+    <div class="wrap">
+      <div class="nf-mark" aria-hidden="true">
+        <span class="r1"><i></i></span>
+        <span class="r2"><i></i><i></i></span>
+        <span class="r3"><i class="gone"></i><i></i><i></i><i></i></span>
+      </div>
+      <h1>This page was not disclosed.</h1>
+      <p>It may have moved, or it never existed.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="/">Go home</a>
+        <a class="btn-text" href="/docs/">Read the docs<Icon name="arrow" /></a>
+      </div>
+    </div>
+  </section>
+</Base>

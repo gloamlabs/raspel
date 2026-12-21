@@ -1,0 +1,28 @@
+---
+// The Cut and the stencil wordmark, generated from brand/src/marks.py.
+// Ink follows currentColor; the witness cell follows --witness.
+interface Props { label?: string }
+const { label = "Raspel" } = Astro.props;
+---
+<svg class="logo" viewBox="0 0 534 124" role="img" aria-label={label}>
+  <g transform="scale(0.78333)" fill="currentColor">
+    <rect x="0" y="0" width="120" height="32" />
+    <rect x="0" y="44" width="54" height="32" />
+    <rect x="66" y="44" width="54" height="32" />
+    <rect x="0" y="88" width="26.25" height="32" style="fill: var(--witness)" />
+    <rect x="38.25" y="88" width="15.75" height="32" />
+    <rect x="66" y="88" width="15.75" height="32" />
+    <rect x="93.75" y="88" width="26.25" height="32" />
+  </g>
+  <g transform="translate(134 30)" fill="none" stroke="currentColor" stroke-width="14">
+    <path d="M7 0 V64" />
+    <path d="M20 7 H31 Q44 7 44 20" />
+    <path transform="translate(66 0)" d="M44 7 H25 A18 18 0 0 0 7 25 V39 A18 18 0 0 0 25 57 H50" />
+    <path transform="translate(66 0)" d="M57 0 V64" />
+    <path transform="translate(145 0)" d="M46 7 H19.5 A12.5 12.5 0 0 0 7 19.5 A12.5 12.5 0 0 0 19.5 32 H31.5 A12.5 12.5 0 0 1 44 44.5 A12.5 12.5 0 0 1 31.5 57 H5" />
+    <path transform="translate(211 0)" d="M7 0 V94" />
+    <path transform="translate(211 0)" d="M14 7 H39 A18 18 0 0 1 57 25 V39 A18 18 0 0 1 39 57 H20" />
+    <path transform="translate(290 0)" d="M20 32 H57 V25 A18 18 0 0 0 39 7 H25 A18 18 0 0 0 7 25 V39 A18 18 0 0 0 25 57 H54" />
+    <path transform="translate(369 0)" d="M7 -30 V43 A14 14 0 0 0 21 57 H31" />
+  </g>
+</svg>
