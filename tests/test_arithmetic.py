@@ -196,3 +196,50 @@ class Arithmetic(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("cargo"), "requires Cargo")
+class WithoutSolver(unittest.TestCase):
+    """Policies the checker settles from the register graph alone."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+        subprocess.run(["cargo", "build", "--offline", "--locked", "--quiet",
+                        "--target-dir", str(cls.root), "--manifest-path",
+                        str(ROOT / "compiler/Cargo.toml")], check=True)
+        cls.compiler = cls.root / "debug/raspelc"
+
+    def prove(self, policy, source, status, math=False):
+        (self.root / "in.rpl").write_text(policy)
+        (self.root / "in.ras").write_text(source)
+        args = ["prove"] + (["--math-int"] if math else []) + ["in.rpl", "in.ras"]
+        env = dict(os.environ, RASPEL_Z3=str(self.root / "no-solver-here"))
+        r = subprocess.run([self.compiler, *args], cwd=self.root, capture_output=True,
+                           text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, status, (r.stdout, r.stderr))
+        return r.stdout + r.stderr
+
+    def test_thresholds_on_a_box_domain_need_no_solver(self):
+        policy = ("input cap: Int; assume cap >= 0 && cap <= 1000; observer shop budget unlimited; "
+                  "allow shop cap; retain shop 250 values of cap;")
+        quotes = "input cap: Int; reveal cap >= 500 to shop; reveal cap >= 250 to shop;"
+        self.assertIn("VERIFIED", self.prove(policy, quotes, 0))
+        self.assertIn("DENY shop | retain 250 values | minimum=125", self.prove(
+            policy, quotes + "reveal cap >= 375 to shop;", 1))
+        self.assertIn("empty input domain", self.prove(
+            policy.replace("cap <= 1000", "cap <= -1"), quotes, 2))
+
+    def test_linear_payroll_needs_no_solver(self):
+        source = STAFF + "reveal ada + ben to accountant; reveal ada + ben + new_hire to accountant;"
+        result = self.prove(PAYROLL, source, 1, math=True)
+        self.assertIn("DENY accountant | retain 2 values | minimum<2 (policy line 7)", result)
+        result = self.prove(PAYROLL, STAFF + "reveal ada + ben + new_hire to accountant;", 0, math=True)
+        self.assertIn("linear, no solver", result)
+
+    def test_anything_else_still_asks_the_solver(self):
+        policy = "input x: Int; input y: Int; assume x + y <= 10; observer r budget 4; allow r x >= 1;"
+        self.assertIn("cannot start Z3", self.prove(
+            policy, "input x: Int; input y: Int; reveal x >= 1 to r;", 2))

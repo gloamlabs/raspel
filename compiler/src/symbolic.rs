@@ -169,6 +169,64 @@ fn first_sat<T: Copy>(checks: &[(T, Answer)]) -> Option<T> {
         .find_map(|&(tag, a)| (a == Answer::Sat).then_some(tag))
 }
 
+// Some(nonempty) when every assumption is a conjunction of comparisons
+// between an Int input and a literal (or the literal true), else None.
+fn box_domain_nonempty(program: &Program, policy: &Policy, math_int: bool) -> Option<bool> {
+    let code = &program.code;
+    let literal = |r: usize| -> Option<i128> {
+        code[r]
+            .op
+            .strip_prefix("const ")?
+            .parse::<i64>()
+            .ok()
+            .map(i128::from)
+    };
+    let (lo0, hi0) = if math_int {
+        (i128::MIN, i128::MAX)
+    } else {
+        (i128::from(i64::MIN), i128::from(i64::MAX))
+    };
+    let mut bounds: std::collections::HashMap<usize, (i128, i128)> = Default::default();
+    let mut pending: Vec<usize> = policy.assumptions.clone();
+    while let Some(r) = pending.pop() {
+        let inst = &code[r];
+        if inst.op == "&&" {
+            pending.extend_from_slice(&inst.args);
+            continue;
+        }
+        if inst.op == "const true" {
+            continue;
+        }
+        let [a, b] = *inst.args.as_slice() else {
+            return None;
+        };
+        let (op, input, k) = match (code[a].op.starts_with("input "), literal(b), literal(a)) {
+            (true, Some(k), _) if code[a].ty == Ty::Int => (inst.op.as_str(), a, k),
+            (false, _, Some(k)) if code[b].op.starts_with("input ") && code[b].ty == Ty::Int => {
+                let flipped = match inst.op.as_str() {
+                    "<" => ">",
+                    ">" => "<",
+                    "<=" => ">=",
+                    ">=" => "<=",
+                    other => other,
+                };
+                (flipped, b, k)
+            }
+            _ => return None,
+        };
+        let entry = bounds.entry(input).or_insert((lo0, hi0));
+        match op {
+            ">=" => entry.0 = entry.0.max(k),
+            ">" => entry.0 = entry.0.max(k + 1),
+            "<=" => entry.1 = entry.1.min(k),
+            "<" => entry.1 = entry.1.min(k - 1),
+            "==" => *entry = (entry.0.max(k), entry.1.min(k)),
+            _ => return None,
+        }
+    }
+    Some(bounds.values().all(|(lo, hi)| lo <= hi))
+}
+
 struct Pair<'a> {
     baseline: &'a [usize],
     given: &'a [usize],
@@ -343,12 +401,25 @@ impl Problem<'_> {
         let mut checks = String::new();
         let mut tags = Vec::new();
         let check = self.paired_check();
+        let mut structural = true;
         for (tag, pair) in cases {
-            let condition = pair
-                .condition(self.program, values, &mut live)
-                .unwrap_or_else(|| "false".into());
+            let condition = pair.condition(self.program, values, &mut live);
+            structural &= condition.is_none();
+            let condition = condition.unwrap_or_else(|| "false".into());
             writeln!(checks, "(push 1)\n(assert {condition})\n{check}\n(pop 1)").unwrap();
             tags.push(tag);
+        }
+        // Every pair was settled from the register graph. If the domain is
+        // a box of literal bounds, its emptiness needs no solver either.
+        // Limited to policies whose scopes all have unlimited budgets, so
+        // existing policies keep their exact solver interaction.
+        if structural && self.policy.scopes.iter().all(|s| s.unlimited) {
+            if let Some(nonempty) = box_domain_nonempty(self.program, self.policy, self.math_int) {
+                if !nonempty {
+                    return Err("empty input domain: inconsistent assumptions".into());
+                }
+                return Ok(tags.into_iter().map(|tag| (tag, Answer::Unsat)).collect());
+            }
         }
         self.batch(tags, &checks, live)
     }
