@@ -63,6 +63,10 @@ The [structural width pass](../compiler/src/symbolic/width.rs) gives each exact 
 
 For each scope and tuple, mark its baseline values known, then walk the expression graph in dependency order. Constants and deterministic operations on already known operands become known for free. For a requested value that remains unknown, normally charge one bit for a Boolean or 64 bits for a machine integer and mark its value known. A remaining unbounded value gives no finite shortcut. Learning the result of a comparison never makes either operand known.
 
+**Conditional labels.** Fix the baseline and the earlier charged answers. A known value has one possible label. If the two arms of a Text or Int conditional have at most $m$ and $n$ labels, their union has at most $m+n$. If the guard is fixed, only one arm can run in that cell and $\max(m,n)$ suffices. The maximum also suffices for identical value numbers. Apply this recursively and charge $\lceil\log_2 k\rceil$ bits for an observed result bounded by $k$ labels. Unknown or overflowing counts fall back to the type bound or an exact query.
+
+For example, returning one of three labels such as `"low"`, `"mid"` and `"high"` from an unbounded integer costs at most two bits. Returning the integer itself on any branch can invalidate that bound. The actual label still matters. Two different constants selected by a secret guard may reveal one bit even though each arm alone is constant.
+
 **Ordered thresholds.** Group paid comparisons of the same integer value number against integer literals using $<,\le,>,\ge$ in either orientation. Each Boolean changes at most once as that integer increases. Thus $m$ comparisons have at most $m+1$ joint answers, even with mixed directions and inclusive endpoints. Charge $\lceil\log_2(m+1)\rceil$ bits for the group. Each additional comparison increases the charge by one exactly when the new count is a power of two. Equality tests and comparisons between two variable values stay outside this rule.
 
 The [level indicator](../examples/native/bands.ras) emits sixteen flags. The [policy](../examples/native/bands.rpl) allows sixteen ordered thresholds. Only seventeen bands are possible, so the allowed tuple fits in five bits. The authority proof connects this bound to the routed program. An exact budget query alone would need 33 executions, beyond the solver copy limit.
@@ -124,6 +128,12 @@ The Rust front end expands pure calls into a typed immutable register graph. For
 
 The compiler uses the [SMT-LIB interface to Z3](https://microsoft.github.io/z3guide/docs/logic/basiccommands/). Each query has a five-second solver timeout. Model printing repeats a satisfiable query to extract witnesses. Failure to obtain a conclusive solver result prevents binary generation. `VERIFIED` is a solver verdict under the model, not a portable proof certificate.
 
+### Sharing the legal input domain
+
+Authority checks in one verification share one fresh solver process. The compiler first checks the domain on two independent copies, or just one if there are no active scopes. Two copies can be identical, so this succeeds exactly when the original domain is nonempty. For each scope with observations the compiler then pushes its violation formula, checks satisfiability and pops the formula. Only the domain and register definitions remain for the next scope. A contradiction in one scope cannot hide a violation in the next.
+
+A separate batch tests history refinement. It uses each scope’s own baseline, retained prefix and proposed observations. The compiler keeps a proposal whenever any scope gains a distinction. Both batches require exactly one conclusive response for the domain and one per submitted scope. Missing, unexpected, extra or unknown responses stop the operation. Request strategy, exact width, preservation and diagnostic witness queries retain their separate obligations. No solver process or answers survive the operation.
+
 ## 7. Mathematical integers and real execution
 
 Default proofs and builds restrict Int inputs to the signed 64-bit range. `prove --math-int` removes these input bounds. Literals still use the source language's range. The native backend always repeats its own machine-domain analysis. For example, `x > 9223372036854775807` is constant for machine integers and informative over mathematical integers.
@@ -132,7 +142,9 @@ Restricting a domain cannot create a new violating authority pair or a new budge
 
 For example, take two Booleans x and y and an integer n. Assume `!x || y || n > 9223372036854775807`. Release x and require that y keep both possible values. With mathematical integers, the combination x=true and y=false is feasible by choosing n large enough. On a signed 64-bit machine that combination disappears. Observing x=true then forces y=true. The [build regression test](../tests/test_symbolic.py) exercises this distinction.
 
-Text is an equality-only sort. The solver uses strings. Native inputs are UTF-8 lines and text literals are printable ASCII without escapes. Equality patterns on finitely many values and literals can be represented in either domain by assigning distinct fresh strings to the other classes. This argument would require revision for length, indexing or ordering operations.
+Text admits equality, inequality and selection. With no Text inputs, each possible result comes from a literal. Assign each distinct literal an integer identifier in first-occurrence order, using the same table in every world. Literal encoding is injective, selection returns the chosen identifier and equality of identifiers is equivalent to equality of the original labels. This includes the third world used for preservation. These identifiers are internal to the solver. The source type checker still separates Int and Text, and the native executable returns the original labels.
+
+When any input has type Text, the solver uses strings so it can represent values different from every literal. Native inputs are UTF-8 lines and text literals are printable ASCII without escapes. Equality patterns on finitely many values and literals can be represented in either domain by assigning distinct fresh strings to the other classes. This argument would require revision for length, indexing or ordering operations.
 
 The generated executable validates input count, types and assumptions before printing any release. It emits all recipients' records to one developer console, with quoted Text values. Only run it as a demonstration with synthetic data. Separate delivery, input-error observability, timing, side channels and rollback-resistant history are outside this claim.
 

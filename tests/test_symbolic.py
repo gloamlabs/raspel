@@ -169,6 +169,75 @@ class Symbolic(unittest.TestCase):
             self.assertEqual(self.snapshot.read_bytes(), saved)
         return result
 
+    def test_paired_checks_isolate_nonempty_scopes_and_preserve_witnesses(self):
+        prefix = "input x: Bool; input y: Bool; "
+        rules = prefix + ("observer a budget 1; allow a x; observer idle budget 0; "
+                          "observer b budget 1; allow b y; coalition both a b budget 2; "
+                          "allow both x; allow both y;")
+        # The first violation is impossible. Its constraints must be popped
+        # before b's check or they would mask the second violation.
+        src = prefix + "reveal x to a; reveal x to b;"
+        result = self.invoke(rules, src, 1)
+        self.assertIn("PASS a", result)
+        self.assertNotIn("PASS idle", result)
+        self.assertIn("DENY b | authority", result)
+        self.assertIn("case0_x", result)
+        self.assertIn("case1_x", result)
+        # A later coalition can fail even though both members passed.
+        src = prefix + "reveal x to a; reveal y to b;"
+        denial = self.invoke(rules.replace("allow both y;", ""), src, 1)
+        self.assertIn("DENY both | authority", denial)
+        self.assertIn("empty input domain", self.invoke(rules + " assume x && !x;", src, 2))
+
+    def test_paired_history_uses_each_scopes_own_prefix(self):
+        prefix = "input x: Bool; input y: Bool; "
+        self.new_session(prefix + "observer a budget 1; allow a x; observer idle budget 0; "
+                         "observer b budget 1; allow b y; coalition both a b budget 2; "
+                         "allow both x; allow both y;")
+        self.propose(prefix + "reveal x to a;")
+        step = prefix + "reveal !x to a; reveal y to b;"
+        result = self.propose(step)
+        self.assertIn("UNCHANGED a", result)
+        self.assertIn("REFINES b", result)
+        self.assertIn("REFINES both", result)
+        self.assertIn("accepted=2 retained=2", result)
+        self.assertIn("accepted=3 retained=2", self.propose(step))
+        self.assertIn("DENY b | authority", self.propose(prefix + "reveal x to b;", 1))
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_paired_solver_requires_exactly_one_conclusive_answer_per_check(self):
+        prefix = "input x: Bool; "
+        policy = prefix + "observer a budget 1; allow a x; observer b budget 1; allow b x;"
+        src = prefix + "reveal x to a; reveal x to b;"
+        self.new_session(policy)
+        wrapper = self.state.parent / "answers"
+        wrapper.write_text('#!/bin/sh\ncat >/dev/null\nprintf "%s" "$REPLIES"\n')
+        wrapper.chmod(0o700)
+        artifact = self.state.parent / "unchecked"
+        for reply in ["sat\nunsat", "sat\nunsat\nunsat\nsat", "sat\nunknown\nunsat",
+                      "unknown\nunsat\nunsat", "sat\nunsat\nbroken"]:
+            env = dict(os.environ, RASPEL_Z3=str(wrapper), REPLIES=reply)
+            with self.subTest(reply=reply):
+                self.invoke(policy, src, 2, output=artifact, env=env)
+                self.assertFalse(artifact.exists())
+                self.propose(src, 2, env=env)
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_solver_starts_once_for_domain_and_all_authority_pairs(self):
+        counter = self.root / "solver-starts"
+        wrapper = self.root / "count-z3"
+        wrapper.write_text('#!/bin/sh\necho start >> "$COUNTER"\nexec "$SOLVER" "$@"\n')
+        wrapper.chmod(0o700)
+        env = dict(os.environ, RASPEL_Z3=str(wrapper), COUNTER=str(counter),
+                   SOLVER=shutil.which(os.environ.get("RASPEL_Z3", "z3")))
+        base = ROOT / "examples/capabilities"
+        proof = self.invoke((base / "checkout.rpl").read_text(),
+                            "input balance: Int; input price: Int; "
+                            "reveal balance >= price to merchant via coverage;", env=env)
+        for scope in ("merchant", "coverage", "checkout"):
+            self.assertIn("PASS " + scope, proof)
+        self.assertEqual(counter.read_text().splitlines(), ["start"])
+
     def test_session_repeat_and_lifetime_width(self):
         self.new_session((ROOT / "examples/symbolic/eligibility.rpl").read_text(), math=True)
         files = ROOT / "examples/session"
@@ -667,6 +736,56 @@ class Symbolic(unittest.TestCase):
             for pivot in (-1, 20):
                 self.assertEqual(f([reading, pivot, 20], 16), expected + [1, reading < 16])
         f([21, 0, 20], 16, code=2)
+
+    def test_closed_text_labels_have_exact_width_and_preservation(self):
+        # Seven transcript classes over eight rows. Encoding the labels
+        # as SMT strings exhausted the timeout on a five-copy query.
+        prefix = "input x: Bool; input y: Bool; input z: Bool; "
+        rules = prefix + "observer r budget 2; allow r x; allow r y; allow r z;"
+        src = prefix + """
+            reveal if z { if z { if y { "green" } else { "blue" } }
+                          else { if x { "white" } else { "white" } } }
+                   else { if x { if x { "white" } else { "green" } }
+                          else { if y { "green" } else { "white" } } } to r;
+            reveal if y { if y { if z { "green" } else { "blue" } } else { "green" } }
+                   else { if x { if z { "blue" } else { "blue" } }
+                          else { if y { "green" } else { "green" } } } to r;
+            reveal if y { if x { if z { "red" } else { "white" } } else { "green" } }
+                   else { if y { "green" } else { if y { "blue" } else { "white" } } } to r;
+        """
+        self.assertIn("5 distinct transcripts", self.invoke(rules, src, 1, math=True))
+        self.invoke(rules.replace("budget 2", "budget 3"), src)
+        protect = rules + ' preserve r if x { "alpha" } else { "beta" };'
+        self.invoke(protect, prefix + 'reveal if y { "alpha" } else { "beta" } to r;')
+        self.assertIn("DENY r | preserve", self.invoke(
+            protect, prefix + 'reveal if x { "beta" } else { "alpha" } to r;', 1))
+
+    def test_free_text_can_differ_from_all_literals(self):
+        prefix = "input t: Text; "
+        rules = prefix + 'assume t != "A" && t != "B"; observer r budget 0;'
+        self.invoke(rules, prefix + 'reveal t == "A" to r;')
+        self.assertIn("DENY r | authority", self.invoke(rules, prefix + "reveal t to r;", 1))
+
+    def test_finite_branch_results_over_unbounded_inputs(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 5; allow r x;"
+        for labels in [('1', '2', '3'), ('"low"', '"mid"', '"high"')]:
+            a, b, c = labels
+            src = prefix + (f"reveal if x < 10 {{ {a} }} else {{ "
+                            f"if x < 20 {{ {b} }} else {{ {c} }} }} to r;")
+            for math in (True, False):
+                self.assertIn("static bound <= 2 bits", self.invoke(rules, src, math=math))
+            self.assertIn("DENY r | budget", self.invoke(rules.replace("budget 5", "budget 1"),
+                                                         src, 1))
+        # Two constant labels still communicate the guard. The actual
+        # integer in even one branch prevents the three-label shortcut.
+        zero = rules.replace("budget 5", "budget 0")
+        src = prefix + 'reveal if x < 0 { "yes" } else { "no" } to r;'
+        self.assertIn("DENY r | budget", self.invoke(zero, src, 1))
+        self.assertIn("static bound <= 0 bits", self.invoke(zero, src.replace('"no"', '"yes"')))
+        raw = prefix + "reveal if x < 0 { 0 } else { x } to r;"
+        self.assertIn("INCONCLUSIVE", self.invoke(rules, raw, 2, math=True))
+        self.assertIn("DENY r | authority", self.invoke(prefix + "observer r budget 5;", src, 1))
 
     def test_threshold_width_respects_sources_and_literal_cut_points(self):
         example = ROOT / "examples/native"

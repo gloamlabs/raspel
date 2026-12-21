@@ -67,6 +67,17 @@ fn equal(xs: &[usize], a: usize, b: usize) -> String {
         .collect())
 }
 
+// Within one baseline cell, can two worlds agree on the given facts
+// (or the retained prefix) but disagree on the requested observations?
+fn separation(baseline: &[usize], given: &[usize], observed: &[usize]) -> String {
+    format!(
+        "(and {} {} (not {}))",
+        equal(baseline, 0, 1),
+        equal(given, 0, 1),
+        equal(observed, 0, 1)
+    )
+}
+
 // With no persisted child, a failed or inconclusive solver can never approve a build.
 fn solve(script: &str) -> Result<String> {
     let exe = env::var_os("RASPEL_Z3").unwrap_or_else(|| "z3".into());
@@ -110,9 +121,19 @@ impl Problem<'_> {
     fn world(&self, w: usize, universal: bool) -> (String, Vec<String>) {
         let mut pre = String::new();
         let mut constraints = vec![];
+        // Without Text inputs every possible string originates at a literal.
+        // Assign IDs in register order, identically in every world (including
+        // the universal preservation copy). Only equality and select use Text.
+        let closed_text = !self
+            .policy
+            .inputs
+            .iter()
+            .any(|&r| self.program.code[r].ty == Ty::Text);
+        let mut labels = std::collections::HashMap::new();
         for (r, i) in self.program.code.iter().enumerate() {
             let name = reg(w, r);
-            let ty = sort(i.ty);
+            let atom = closed_text && i.ty == Ty::Text;
+            let ty = if atom { "Int" } else { sort(i.ty) };
             if universal {
                 write!(pre, "({name} {ty}) ").unwrap()
             } else {
@@ -124,6 +145,10 @@ impl Problem<'_> {
                         "(<= (- 9223372036854775808) {name} 9223372036854775807)"
                     ));
                 }
+            } else if atom && i.op.starts_with("const ") {
+                let next = labels.len();
+                let id = labels.entry(i.op.as_str()).or_insert(next);
+                constraints.push(format!("(= {name} {id})"));
             } else {
                 constraints.push(format!("(= {name} {})", term(i, w)));
             }
@@ -132,12 +157,49 @@ impl Problem<'_> {
         (pre, constraints)
     }
 
-    fn query(
-        &self,
-        copies: usize,
-        conditions: Vec<String>,
-        witness: bool,
-    ) -> Result<Option<String>> {
+    // A proof uses one fresh solver for the common domain and all of
+    // its independent two-world checks. The tag travels with the exact
+    // assertion that generated each answer, including for sparse scopes.
+    fn pairs<T>(&self, cases: impl Iterator<Item = (T, String)>) -> Result<Vec<(T, bool)>> {
+        let mut cases = cases.peekable();
+        let copies = if cases.peek().is_some() { 2 } else { 1 };
+        let mut smt = String::from("(set-option :timeout 5000)\n");
+        for w in 0..copies {
+            let (defs, domain) = self.world(w, false);
+            smt.push_str(&defs);
+            writeln!(smt, "(assert {})", and(domain)).unwrap();
+        }
+        // The two copies may be identical. Their joint domain is nonempty
+        // exactly when one legal input exists.
+        smt.push_str("(check-sat)\n");
+        let mut tags = Vec::new();
+        for (tag, condition) in cases {
+            writeln!(smt, "(push 1)\n(assert {condition})\n(check-sat)\n(pop 1)").unwrap();
+            tags.push(tag);
+        }
+        let response = solve(&smt)?;
+        let mut answers = response.lines();
+        if answers.clone().count() != tags.len() + 1 {
+            return Err("incomplete or extra solver answers".into());
+        }
+        let parse = |answer: &str| -> Result<bool> {
+            match answer {
+                "sat" => Ok(true),
+                "unsat" => Ok(false),
+                "unknown" => Err("INCONCLUSIVE: solver returned unknown or timed out".into()),
+                _ => Err("unexpected solver response to paired checks".into()),
+            }
+        };
+        if !parse(answers.next().unwrap())? {
+            return Err("empty input domain: inconsistent assumptions".into());
+        }
+        tags.into_iter()
+            .zip(answers)
+            .map(|(tag, answer)| Ok((tag, parse(answer)?)))
+            .collect()
+    }
+
+    fn query_script(&self, copies: usize, conditions: Vec<String>) -> (String, Vec<String>) {
         let mut smt = String::from("(set-option :timeout 5000)\n");
         let mut names = vec![];
         for w in 0..copies {
@@ -158,17 +220,32 @@ impl Problem<'_> {
             }
         }
         writeln!(smt, "(assert {})\n(check-sat)", and(conditions)).unwrap();
+        (smt, names)
+    }
+
+    fn witness(&self, mut smt: String, names: Vec<String>) -> Result<String> {
+        if !self.verbose || names.is_empty() {
+            return Ok(String::new());
+        }
+        writeln!(smt, "(get-value ({}))", names.join(" ")).unwrap();
+        let response = solve(&smt)?;
+        let values = response
+            .strip_prefix("sat\n")
+            .ok_or("could not extract a witness")?;
+        Ok(values.to_owned())
+    }
+
+    fn query(
+        &self,
+        copies: usize,
+        conditions: Vec<String>,
+        witness: bool,
+    ) -> Result<Option<String>> {
+        let (smt, names) = self.query_script(copies, conditions);
         match solve(&smt)?.as_str() {
             "unsat" => Ok(None),
-            "sat" if !self.verbose || !witness || names.is_empty() => Ok(Some(String::new())),
-            "sat" => {
-                writeln!(smt, "(get-value ({}))", names.join(" ")).unwrap();
-                let response = solve(&smt)?;
-                let values = response
-                    .strip_prefix("sat\n")
-                    .ok_or("could not extract a witness")?;
-                Ok(Some(values.to_owned()))
-            }
+            "sat" if witness => self.witness(smt, names).map(Some),
+            "sat" => Ok(Some(String::new())),
             "unknown" => Err("INCONCLUSIVE: solver returned unknown or timed out".into()),
             other => Err(format!("unexpected solver response: {other}")),
         }
@@ -217,16 +294,18 @@ impl Problem<'_> {
         Ok(lo.to_string())
     }
 
-    fn refines(&self, scope: &Scope, prior: usize, measure: bool) -> Result<bool> {
+    fn report_refinement(
+        &self,
+        scope: &Scope,
+        prior: usize,
+        split: bool,
+        measure: bool,
+    ) -> Result<()> {
         let (history, next) = scope.trace.split_at(prior);
-        if next.is_empty() {
-            return Ok(false);
-        }
-        let mut current = scope.known.clone();
-        current.extend_from_slice(history);
-        let split = self.distinct_traces(&current, next, 2, false)?.is_some();
         let kind = if split { "REFINES" } else { "UNCHANGED" };
         if measure {
+            let mut current = scope.known.clone();
+            current.extend_from_slice(history);
             let before = self.width(&scope.known, history)?;
             let step = if split {
                 self.width(&current, next)?
@@ -246,13 +325,10 @@ impl Problem<'_> {
         } else {
             report!(self, "{kind} {}", scope.name);
         }
-        Ok(split)
+        Ok(())
     }
 
-    fn verify(&self, s: &Scope, values: &Values) -> Result<bool> {
-        if s.trace.is_empty() {
-            return Ok(true);
-        }
+    fn verify(&self, s: &Scope, values: &Values, unauthorized: bool) -> Result<bool> {
         let baseline = equal(&s.known, 0, 1);
         // A requester can only choose a question from its own earlier
         // observations. Even an authorized answer cannot justify asking itself.
@@ -270,13 +346,7 @@ impl Problem<'_> {
                 return Ok(false);
             }
         }
-        let same_trace = equal(&s.trace, 0, 1);
-        let bad = vec![
-            baseline.clone(),
-            equal(&s.allowed, 0, 1),
-            format!("(not {same_trace})"),
-        ];
-        if let Some(w) = self.query(2, bad, true)? {
+        if unauthorized {
             // A missing message alone can be the witness, even if every
             // transmitted payload is a constant.
             if !self.verbose {
@@ -297,6 +367,9 @@ impl Problem<'_> {
                     return Ok(false);
                 }
             }
+            let bad = separation(&s.known, &s.allowed, &s.trace);
+            let (smt, names) = self.query_script(2, vec![bad]);
+            let w = self.witness(smt, names)?;
             report!(
                 self,
                 "DENY {} | authority: same baseline and permission, different outputs\n{w}",
@@ -384,12 +457,15 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
         policy,
         math_int,
     };
-    if problem.query(1, vec![], false)?.is_none() {
-        return Err("empty input domain: inconsistent assumptions".into());
-    }
+    let checks = policy
+        .scopes
+        .iter()
+        .filter(|s| !s.trace.is_empty())
+        .map(|s| (s, separation(&s.known, &s.allowed, &s.trace)));
+    let answers = problem.pairs(checks)?;
     let values = Values::new(program);
-    for scope in &policy.scopes {
-        if !problem.verify(scope, &values)? {
+    for (scope, unauthorized) in answers {
+        if !problem.verify(scope, &values, unauthorized)? {
             return Ok(false);
         }
     }
@@ -422,9 +498,19 @@ pub fn refines_history(
         policy,
         math_int,
     };
+    if prior.len() != policy.scopes.len() {
+        return Err("scope history length mismatch".into());
+    }
+    let checks = policy.scopes.iter().zip(prior).filter_map(|(s, &len)| {
+        let (history, next) = s.trace.split_at(len);
+        (!next.is_empty()).then(|| ((s, len), separation(&s.known, history, next)))
+    });
     let mut changed = false;
-    for (scope, &len) in policy.scopes.iter().zip(prior) {
-        changed |= problem.refines(scope, len, measure)?;
+    for ((scope, len), split) in problem.pairs(checks)? {
+        if verbose {
+            problem.report_refinement(scope, len, split, measure)?;
+        }
+        changed |= split;
     }
     Ok(changed)
 }
