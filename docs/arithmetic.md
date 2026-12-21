@@ -95,8 +95,16 @@ Unbounded mathematical integers make `retain 2` mean "this value is not a functi
 | Finite checker (`raspelc.py`) | Exact per world; a world whose evaluation leaves the signed 64-bit range is rejected |
 | Solana and EVM chain targets | Not yet: compilation stops with a clear message |
 
+## Deciding without a solver
+
+Two kinds of policy are decided exactly with no Z3 process, which lets the checker run where Z3 can't, such as a browser. Anything outside them goes to the solver as before, with the same verdicts.
+
+**Linear disclosures over mathematical integers.** With `--math-int`, no assumptions, every scope `budget unlimited`, no `preserve`, gates or capabilities, and every revealed value, known fact and retained target a linear form over Int inputs: what an observer group can work out is the span of the forms it knows and has seen. `allow` holds when each revealed form is in the span of the permitted ones, and `retain k values of t` (k ≥ 2) holds exactly when `t` is not in the span of what the group knows and saw, because the inputs are unbounded. Exact rational elimination decides both, and the VERIFIED line then ends with `linear, no solver`.
+
+**Structural authority over a box.** When every scope is `budget unlimited`, each authority question is answered by the shape of the expressions alone, and the assumptions are a conjunction of input-versus-literal comparisons, the input domain is a box: whether it is empty is read off the bounds.
+
 ## How it is tested
 
 - `tests/test_arithmetic.py`: precedence, typing and linearity diagnostics, payroll differencing, overflow witnesses, the assumption-order rule, unlimited budgets, chain-target refusal, native object and executable against a Python reference, and the finite checker.
 - A Rust differential test compares the Rust runtime and Wasm on 3,000 random arithmetic programs and inputs, and checks that the Rust runtime refuses every out-of-range case.
-- An external brute-force oracle compared `prove` with exhaustive enumeration on 4,500 random policies and programs with arithmetic in signed 64-bit mode and 1,500 in `--math-int` mode, with no disagreement. Of the 358 cases without a verdict, 353 had contradictory assumptions (an empty input domain, which `prove` reports as such) and 5 were fail-closed INCONCLUSIVE answers on policies with Text inputs, where Z3 returns unknown on the String constraints.
+- An external brute-force oracle compared `prove` with exhaustive enumeration on 6,500 random policies and programs with arithmetic in signed 64-bit mode and 2,500 in `--math-int` mode, with no disagreement; the last 2,000 and 1,000 ran with the solver-free paths above. Of the 522 cases without a verdict, 515 had contradictory assumptions (an empty input domain, which `prove` reports as such) and 7 were fail-closed INCONCLUSIVE answers on policies with Text inputs, where Z3 returns unknown on the String constraints.
