@@ -2,6 +2,7 @@
 //! Registers describe one execution. Only symbolic input values vary per copy.
 #[cfg(test)]
 mod history_tests;
+mod linear;
 mod minimum;
 mod order;
 mod overflow;
@@ -27,6 +28,11 @@ pub(crate) use width::Values;
 
 const MAX_COPIES: usize = 17;
 const INCONCLUSIVE: &str = "INCONCLUSIVE: solver returned unknown or timed out";
+
+thread_local! {
+    // Tests compare the solver-free linear decision with the solver path.
+    static LINEAR: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
 
 // Runtime admission never prints solver models to the output channel.
 macro_rules! report {
@@ -822,6 +828,10 @@ pub(crate) fn total_transition(
 pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool) -> Result<bool> {
     if !math_int {
         check_overflow(&program.code, &policy.inputs, &policy.assumptions, 0)?;
+    } else if LINEAR.with(|l| l.get()) {
+        if let Some(verdict) = linear::decide(program, policy, verbose)? {
+            return Ok(verdict);
+        }
     }
     let problem = Problem {
         verbose,
