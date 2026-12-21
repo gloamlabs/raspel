@@ -153,6 +153,8 @@ SVGs carry their own background, so they also read correctly when opened directl
 | `brand/explorations/directions.svg` | the three directions |
 | `assets/banner-{light,dark}.svg` | repository banner, 1600 × 560 |
 | `assets/social-preview.{svg,png}` | social card, 1280 × 640 |
+| `brand/social/x-avatar-{dark,light}.{svg,png}` | X profile picture, 400 × 400; the symbol sits inside the circle crop |
+| `brand/social/x-header-{dark,light}.{svg,png}` | X header, 1500 × 500; text stays clear of the avatar at lower left |
 | `diagrams/*-{light,dark}.svg` | replay, release, lattice, composition, architecture |
 | `brand/src/tokens.py`, `marks.py` | color, type and geometry |
 | `brand/src/build_brand.py`, `diagrams/src/build_diagrams.py` | generators |
@@ -165,7 +167,7 @@ Requirements: Python 3.9+ (standard library only). The PNG social card also need
 ```sh
 make -C brand          # contrast check, logos, boards, banners, diagrams
 make -C brand check    # contrast check only
-make -C brand png      # assets/social-preview.png
+make -C brand png      # social card and X images (install IBM Plex Sans first)
 ```
 
 Change geometry in `brand/src/marks.py`, color and fonts in `brand/src/tokens.py`, and diagram content in `diagrams/src/build_diagrams.py`. Upload `assets/social-preview.png` as the repository's social preview in GitHub settings.

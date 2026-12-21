@@ -19,6 +19,13 @@ logos:
 diagrams:
 	$(PYTHON) $(ROOT)/diagrams/src/build_diagrams.py
 
+# Install IBM Plex Sans locally first: Chrome renders SVG text with installed fonts.
 png: logos
 	"$(CHROME)" --headless --disable-gpu --hide-scrollbars --window-size=1280,640 \
 	  --screenshot="$(ROOT)/assets/social-preview.png" "file://$(ROOT)/assets/social-preview.svg"
+	for m in dark light; do \
+	  "$(CHROME)" --headless --disable-gpu --hide-scrollbars --window-size=400,400 \
+	    --screenshot="$(ROOT)/brand/social/x-avatar-$$m.png" "file://$(ROOT)/brand/social/x-avatar-$$m.svg"; \
+	  "$(CHROME)" --headless --disable-gpu --hide-scrollbars --window-size=1500,500 \
+	    --screenshot="$(ROOT)/brand/social/x-header-$$m.png" "file://$(ROOT)/brand/social/x-header-$$m.svg"; \
+	done

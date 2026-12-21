@@ -322,6 +322,40 @@ def diagram_language():
         write(ROOT / f"brand/diagram-language-{mode}.svg", svg(W, H, "".join(b), "Raspel diagram language"))
 
 
+# ---------------------------------------------------------------- social profiles
+def social():
+    """X profile picture (400 x 400, shown as a circle) and header (1500 x 500)."""
+    out = ROOT / "brand/social"
+    for mode, t in (("dark", DARK), ("light", LIGHT)):
+        ink = PAPER if mode == "dark" else INK
+        # Avatar: the symbol inside the circle crop with room to breathe.
+        size = 184
+        body = f'<rect width="400" height="400" fill="{t["bg"]}"/>' + symbol((400 - size) / 2, (400 - size) / 2, size, ink, t["witness"])
+        write(out / f"x-avatar-{mode}.svg", svg(400, 400, body, "Raspel"))
+        # Header: the sentence on the left, the stock running off the right edge.
+        # Desktop places the avatar over the lower left; mobile trims top and bottom.
+        b = [f'<rect width="1500" height="500" fill="{t["bg"]}"/>']
+        for i, line in enumerate(("A privacy-native", "programming language", "for humans and AI agents.")):
+            b.append(text(120, 168 + 68 * i, line, 56, ink, SANS, 500))
+        x0, x1, rh, gap = 980, 1500, 64, 24
+        w = x1 - x0
+        y = 104
+        b.append(f'<rect x="{x0}" y="{y}" width="{w}" height="{rh}" fill="{ink}"/>')
+        y += rh + gap
+        half = (w - gap) / 2
+        b.append(f'<rect x="{x0}" y="{y}" width="{half:.2f}" height="{rh}" fill="{ink}"/>')
+        b.append(f'<rect x="{x0 + half + gap:.2f}" y="{y}" width="{half:.2f}" height="{rh}" fill="{ink}"/>')
+        y += rh + gap
+        unit = (w - 3 * gap) / 32
+        x = x0
+        for i, m in enumerate((10, 6, 6, 10)):
+            fill = t["witness"] if i == 0 else ink
+            b.append(f'<rect x="{x:.2f}" y="{y}" width="{m * unit:.2f}" height="{rh}" fill="{fill}"/>')
+            x += m * unit + gap
+        write(out / f"x-header-{mode}.svg", svg(1500, 500, "".join(b), "Raspel",
+                                                  "A privacy-native programming language for humans and AI agents."))
+
+
 if __name__ == "__main__":
     logos()
     banner()
@@ -330,3 +364,4 @@ if __name__ == "__main__":
     typography()
     explorations()
     diagram_language()
+    social()
