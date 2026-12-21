@@ -132,8 +132,6 @@ if op == 10 {
                         require minted >= f;
                         let ca = muldiv_up(minted, c, e);
                         let cb = muldiv_up(minted, d, e);
-                        require ca <= a;
-                        require cb <= b;
                         out.p = minted;
                         out.q = ca;
                         out.r = cb;
@@ -164,9 +162,6 @@ if op == 10 {
                     }
                     let cash = budget - budget / 20;
                     var base = cash * 10000 / 10225;
-                    if base + (base * 195 + 9999) / 10000 + (base * 30 + 9999) / 10000 > cash {
-                        base = base - 1;
-                    }
                     if base + (base * 195 + 9999) / 10000 + (base * 30 + 9999) / 10000 > cash {
                         base = base - 1;
                     }
