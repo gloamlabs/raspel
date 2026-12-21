@@ -4,14 +4,24 @@
 #include <stdlib.h>
 #include <time.h>
 
-enum { ROWS = 8192, PASSES = 512 };
-#if defined(BANDS)
-enum { WORDS = 32 };
-#elif defined(TEMPERATURE)
-enum { WORDS = 4 };
-#else
-enum { WORDS = 2 };
+#ifndef PASSES
+#define PASSES 512
 #endif
+#ifndef STRIDE
+#define STRIDE 1LL
+#endif
+#ifndef SLOTS
+#if defined(FANOUT)
+#define SLOTS 128
+#elif defined(BANDS)
+#define SLOTS 16
+#elif defined(TEMPERATURE)
+#define SLOTS 2
+#else
+#define SLOTS 1
+#endif
+#endif
+enum { ROWS = 8192, WORDS = 2 * SLOTS };
 static int64_t rows[ROWS][3];
 
 static uint64_t clock_ns(void) {
@@ -21,27 +31,37 @@ static uint64_t clock_ns(void) {
 }
 
 static int rejects(const int64_t *in, uint64_t n, uint64_t length) {
-    int64_t out[WORDS];
-    for (int j = 0; j < WORDS; ++j) out[j] = 71;
-    if (raspel_eval(in, n, out, length) != 2) return 0;
-    for (int j = 0; j < WORDS; ++j)
-        if (out[j] != 71) return 0;
+    int64_t buffer[WORDS + 2];
+    for (int j = 0; j < WORDS + 2; ++j) buffer[j] = 71;
+    if (raspel_eval(in, n, buffer + 1, length) != 2) return 0;
+    for (int j = 0; j < WORDS + 2; ++j)
+        if (buffer[j] != 71) return 0;
     return 1;
 }
 
 static int correct(const int64_t *in) {
-    int64_t out[WORDS];
-    for (int j = 0; j < WORDS; ++j) out[j] = -1;
+    int64_t buffer[WORDS + 2];
+    int64_t *out = buffer + 1;
+    for (int j = 0; j < WORDS + 2; ++j) buffer[j] = -1;
     if (raspel_eval(in, 3, out, WORDS) != 0 || out[0] != 1) return 0;
+    if (buffer[0] != -1 || buffer[WORDS + 1] != -1) return 0;
 #if defined(BANDS)
-    for (int i = 0; i < 16; ++i)
-        if (out[2*i] != 1 || out[2*i + 1] != (in[0] > i)) return 0;
+    for (int i = 0; i < SLOTS; ++i) {
+#ifdef DESCENDING
+        const int index = SLOTS - 1 - i;
+#else
+        const int index = i;
+#endif
+        if (out[2*index] != 1 || out[2*index + 1] != (in[0] / STRIDE > i)) return 0;
+    }
     return 1;
 #elif defined(TEMPERATURE)
     const int active = in[0] >= in[1];
     return out[1] == active && out[2] == active && out[3] == (active && in[0] > in[2]);
 #else
-    return out[1] == (in[0] >= in[1]);
+    for (int i = 0; i < WORDS; i += 2)
+        if (out[i] != 1 || out[i+1] != (in[0] >= in[1])) return 0;
+    return 1;
 #endif
 }
 
@@ -57,9 +77,19 @@ int main(void) {
 #if defined(BANDS)
     // Exercise every band and both routing directions, including signed edges.
     for (int i = 0; i < ROWS; ++i) {
-        rows[i][0] = rows[i][0] % 24 - 4;
-        rows[i][1] = rows[i][1] % 24 - 4;
-        rows[i][2] = rows[i][0] + rows[i][2] % 8;
+#if STRIDE == 1
+        rows[i][0] = rows[i][0] % (SLOTS + 8) - 4;
+        rows[i][1] = rows[i][1] % (SLOTS + 8) - 4;
+#else
+        // Include each threshold and its predecessor. The benchmark
+        // validates SLOTS * STRIDE before generating any source.
+        const int64_t band = i >= 2 && i < 2 + 2 * SLOTS
+            ? i / 2 : rows[i][0] % (SLOTS + 1);
+        rows[i][0] = band * STRIDE - (i % 2);
+        rows[i][1] = (rows[i][1] % (SLOTS + 1)) * STRIDE;
+#endif
+        const int64_t pad = rows[i][2] % 8;
+        rows[i][2] = rows[i][0] > INT64_MAX - pad ? INT64_MAX : rows[i][0] + pad;
     }
     rows[0][0] = INT64_MIN;
     rows[0][1] = rows[0][2] = INT64_MAX;
@@ -86,6 +116,7 @@ int main(void) {
     const int64_t bad[3] = {-1, 0, 1};
 #endif
     if (!rejects(bad, 3, WORDS) || !rejects(NULL, 3, WORDS) || !rejects(rows[0], 2, WORDS)
+        || !rejects(rows[0], 3, WORDS - 1) || !rejects(rows[0], 3, WORDS + 1)
         || !rejects(rows[0], 3, 1) || raspel_eval(rows[0], 3, NULL, WORDS) != 2) return 3;
     // Check every row independently before timing. No LTO or inlining
     // across the object boundary, so every timed call has observable effects.

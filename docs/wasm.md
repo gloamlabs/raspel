@@ -66,13 +66,21 @@ evaluate(i64 …) -> (present₀, payload₀, …, presentₙ₋₁, payloadₙ�
 | Raspel value | Guest representation | Preserved operations |
 | --- | --- | --- |
 | `Bool` | 0 or 1 | Boolean logic, equality, selection |
-| `Int` | Signed 64-bit integer | Signed comparisons, equality, selection |
+| `Int` | Signed 64-bit integer or order code | Signed comparisons, equality, selection |
 | `Text` | Invocation-local integer ID | Equality, selection |
 | Absent slot | 0 followed by encoded typed padding | Recipient sees `absent` |
 
 The host interns live text literals first, then live text inputs in register order. Equal strings share an ID and unequal strings have different IDs. The function gets no text bytes or pointers. IDs expose equality to the evaluator and provide no confidentiality against the host.
 
-The emitter counts uses in the live graph, including edges from presence flags and output values. Each input is a parameter. A computed register with multiple uses gets a local, assigned once in register order. A single-use register is computed on the operand stack when its consumer needs it. The compiler uses an explicit work list so that long chains of bindings do not require recursive calls. Each shared definition and each output expands only its single-use dependencies. This bounds the total work by the live graph and its edges, even when the same expression feeds both operands of many consecutive instructions.
+**Large integer literals.** When the ordinary module exceeds 8 KiB, the compiler also tries [order codes](../compiler/src/eval/wasm/order.rs). It keeps the shorter module. The current integer fragment can compare values and select between them. Every live integer therefore comes from a literal or an input. Any strictly increasing encoding on those values preserves every decision. For an integer output the host encodes the expected Rust value and requires the guest word to match it exactly. The host also checks the code for zero on an absent integer slot. It writes the original integer to the recipient’s mailbox only when the slot is present.
+
+Let $m$ be the number of live integer inputs. Sort the distinct live literals. Literal $i$, counting from zero, gets code $i(m+1)+m$. An argument equal to a literal uses its code. Any other argument has $i$ literals strictly below it and rank $j$ among the distinct integer inputs, and gets code $i(m+1)+j$. Since $0 \le j < m$, even a gap containing every input has room to preserve signed order and ties. The code calculation uses indices, so it never subtracts signed input values. The module and all literal codes are fixed before the private inputs are read for evaluation.
+
+The worker can learn ordering and equality from these codes. The encoding reduces translation work and offers no confidentiality guarantee. It changes neither the Rust reference comparison nor the fuel limit.
+
+The emitter checks the live register limit before sharing any expressions. Within that slice, it gives identical typed expressions one value number. The key includes input names, literals and operand order. It first orients integer order tests so that `x < y` and `y > x` share a value, while `x <= y` remains distinct. Neither a policy-only expression nor a dead binding can become the representative. The emitter then counts uses of each representative, including edges from every presence flag and payload. Two identical releases still occupy two slots.
+
+Each input is a parameter. A computed register with multiple uses gets a local, assigned once in register order. Small constants with a one-byte signed immediate stay inline. A single-use register is computed on the operand stack when its consumer needs it. The compiler uses an explicit work list so that long chains of bindings do not require recursive calls. Each shared definition and each output expands only its single-use dependencies. This bounds the total work by the live graph and its edges, even when the same expression feeds both operands of many consecutive instructions.
 
 For a conditional, the emitter puts the two alternatives on the stack before the guard, as required by Wasm `select`. All expressions in this fragment are pure and total. Literal IDs are assigned before this traversal, so their order stays independent of emission order.
 

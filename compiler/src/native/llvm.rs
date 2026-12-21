@@ -1,6 +1,8 @@
 //! Scalar object ABI. Only compiler-generated names and canonical integers
 //! enter LLVM IR. The caller owns typed, readable/writable i64 buffers.
-use super::plan::Plan;
+mod thresholds;
+
+use super::plan::{Plan, Slot};
 use crate::{policy::Policy, Program, Result, Ty};
 use std::fmt::Write;
 
@@ -51,9 +53,14 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
             valid = format!("%valid{r}");
         }
     }
-    let schedule = schedule(program, policy, plan);
-    emit(&mut ir, program, &schedule[0])?;
-    for (i, r) in policy.assumptions.iter().enumerate() {
+    // Eliminate exact duplicates only within the already approved live
+    // slice. Do not let a policy-only expression become an output root.
+    let numbers = program.value_numbers(|id| plan.live[id]);
+    let runs = thresholds::find(program, &numbers, &plan.slots);
+    let schedule = schedule(program, policy, plan, &numbers, &runs);
+    emit(&mut ir, program, &numbers, &schedule[0])?;
+    for (i, &root) in policy.assumptions.iter().enumerate() {
+        let r = numbers[root];
         writeln!(
             ir,
             "  %check{i} = icmp eq i64 %r{r}, 1
@@ -70,58 +77,177 @@ bad:
 publish:"
     )
     .unwrap();
-    for (index, slot) in plan.slots.iter().enumerate() {
-        emit(&mut ir, program, &schedule[index + 1])?;
-        let (presence, payload) = match slot.tag {
-            None => ("1".into(), format!("%r{}", slot.value)),
-            Some(tag) if !slot.remask => (format!("%r{tag}"), format!("%r{}", slot.value)),
+    // Outside threshold loops, only adjacent slots with identical final
+    // words can share a store pattern. Stop before the next loop even
+    // if its first comparison is identical to the preceding slot.
+    let key = |slot: &Slot| {
+        (
+            slot.tag.map(|r| numbers[r]),
+            numbers[slot.value],
+            slot.remask,
+        )
+    };
+    let mut index = 0;
+    let mut pending = runs.iter().peekable();
+    while index < plan.slots.len() {
+        emit(&mut ir, program, &numbers, &schedule[index + 1])?;
+        if let Some(run) = pending.next_if(|run| run.start == index) {
+            run.emit(&mut ir);
+            index = run.end;
+            continue;
+        }
+        let (tag, value, remask) = key(&plan.slots[index]);
+        let mut end = index + 1;
+        let limit = pending.peek().map_or(plan.slots.len(), |run| run.start);
+        while end < limit && key(&plan.slots[end]) == (tag, value, remask) {
+            end += 1;
+        }
+        debug_assert!(schedule[index + 2..end + 1].iter().all(Vec::is_empty));
+        let (presence, payload) = match tag {
+            None => ("1".into(), format!("%r{value}")),
+            Some(tag) if !remask => (format!("%r{tag}"), format!("%r{value}")),
             Some(tag) => {
                 // Re-mask even when a rewrite is only equal on enabled worlds.
                 writeln!(
                     ir,
                     "  %present{index} = icmp eq i64 %r{tag}, 1
-  %masked{index} = select i1 %present{index}, i64 %r{}, i64 0",
-                    slot.value
+  %masked{index} = select i1 %present{index}, i64 %r{value}, i64 0"
                 )
                 .unwrap();
                 (format!("%r{tag}"), format!("%masked{index}"))
             }
         };
-        for (j, value) in [presence, payload].iter().enumerate() {
-            let pos = index * 2 + j;
+        store_run(&mut ir, index, end, &presence, &payload);
+        index = end;
+    }
+    ir.push_str("  ret i32 0\n}\n");
+    thresholds::metadata(&mut ir, &runs);
+    Ok(ir)
+}
+
+// Emit a counted loop for complete blocks of identical, already masked
+// slots. Its trip count and every address depend only on the public layout.
+// Return the first slot left over for straight-line stores.
+fn store_blocks(ir: &mut String, start: usize, end: usize) -> usize {
+    const BLOCK: usize = 16;
+    const LOOP_AT: usize = 512;
+    let len = end - start;
+    if len < LOOP_AT {
+        return start;
+    }
+    let tail = end - len % BLOCK;
+    let first = 2 * start;
+    let limit = 2 * tail;
+    let stride = 2 * BLOCK;
+    // Give each loop its own incoming block, even after another loop.
+    writeln!(
+        ir,
+        "  br label %begin{start}
+begin{start}:
+  br label %fill{start}
+fill{start}:
+  %pos{start} = phi i64 [ {first}, %begin{start} ], [ %next{start}, %fill{start} ]
+  %base{start} = getelementptr i64, ptr %outputs, i64 %pos{start}"
+    )
+    .unwrap();
+    for offset in (0..stride).step_by(2) {
+        writeln!(
+            ir,
+            "  %dst{start}_{offset} = getelementptr i64, ptr %base{start}, i64 {offset}
+  store <2 x i64> %slot{start}, ptr %dst{start}_{offset}, align 1"
+        )
+        .unwrap();
+    }
+    writeln!(
+        ir,
+        "  %next{start} = add i64 %pos{start}, {stride}
+  %done{start} = icmp eq i64 %next{start}, {limit}
+  br i1 %done{start}, label %tail{start}, label %fill{start}
+tail{start}:"
+    )
+    .unwrap();
+    tail
+}
+
+// Packing pays off for long runs on the measured ARM64 host. Keep the
+// scalar ABI, exact output length and conservative alignment in both paths.
+fn store_run(ir: &mut String, start: usize, end: usize, presence: &str, payload: &str) {
+    const PACK_AT: usize = 48;
+    if end - start >= PACK_AT {
+        writeln!(
+            ir,
+            "  %tag{start} = insertelement <2 x i64> zeroinitializer, i64 {presence}, i32 0
+  %slot{start} = insertelement <2 x i64> %tag{start}, i64 {payload}, i32 1"
+        )
+        .unwrap();
+        let tail = store_blocks(ir, start, end);
+        for pos in (2 * tail..2 * end).step_by(2) {
             writeln!(
                 ir,
                 "  %out{pos} = getelementptr i64, ptr %outputs, i64 {pos}
-  store i64 {value}, ptr %out{pos}, align 1"
+  store <2 x i64> %slot{start}, ptr %out{pos}, align 1"
             )
             .unwrap();
         }
+    } else {
+        for index in start..end {
+            for (j, value) in [presence, payload].iter().enumerate() {
+                let pos = index * 2 + j;
+                writeln!(
+                    ir,
+                    "  %out{pos} = getelementptr i64, ptr %outputs, i64 {pos}
+  store i64 {value}, ptr %out{pos}, align 1"
+                )
+                .unwrap();
+            }
+        }
     }
-    ir.push_str("  ret i32 0\n}\n");
-    Ok(ir)
 }
 
 // Stage zero must complete before publishing anything. Later stages compute
 // values just before the first slot that needs them. Reverse SSA order
 // propagates the earliest deadline to every dependency in one pass.
-fn schedule(program: &Program, policy: &Policy, plan: &Plan) -> Vec<Vec<usize>> {
+fn schedule(
+    program: &Program,
+    policy: &Policy,
+    plan: &Plan,
+    numbers: &[usize],
+    runs: &[thresholds::Run],
+) -> Vec<Vec<usize>> {
     let mut first = vec![usize::MAX; program.code.len()];
     for &root in &policy.assumptions {
-        first[root] = 0;
+        first[numbers[root]] = 0;
     }
-    for (i, slot) in plan.slots.iter().enumerate() {
-        for root in slot.tag.into_iter().chain([slot.value]) {
-            first[root] = first[root].min(i + 1);
+    // The loop needs only its source. Reused comparisons and constants
+    // are still scheduled wherever other consumers first need them.
+    let mut pending = runs.iter().peekable();
+    let mut i = 0;
+    while i < plan.slots.len() {
+        if let Some(run) = pending.next_if(|run| run.start == i) {
+            first[run.source] = first[run.source].min(i + 1);
+            i = run.end;
+        } else {
+            let slot = plan.slots[i];
+            for root in slot.tag.into_iter().chain([slot.value]) {
+                let r = numbers[root];
+                first[r] = first[r].min(i + 1);
+            }
+            i += 1;
         }
     }
     for (id, inst) in program.code.iter().enumerate().rev() {
         for &arg in &inst.args {
-            first[arg] = first[arg].min(first[id]);
+            let r = numbers[arg];
+            first[r] = first[r].min(first[id]);
         }
     }
     let mut stages = vec![Vec::new(); plan.slots.len() + 1];
     for (id, stage) in first.into_iter().enumerate() {
-        debug_assert_eq!(stage != usize::MAX, plan.live[id]);
+        if stage != usize::MAX {
+            debug_assert!(plan.live[id] && numbers[id] == id);
+        } else {
+            debug_assert!(!runs.is_empty() || !plan.live[id] || numbers[id] != id);
+        }
         // Load all inputs before any stores, even for overlapping buffers.
         if stage != usize::MAX && !program.code[id].op.starts_with("input ") {
             stages[stage].push(id);
@@ -130,7 +256,17 @@ fn schedule(program: &Program, policy: &Policy, plan: &Plan) -> Vec<Vec<usize>> 
     stages
 }
 
-fn emit(ir: &mut String, program: &Program, stage: &[usize]) -> Result<()> {
+fn signed_predicate(op: &str) -> Option<&'static str> {
+    match op {
+        "<" => Some("slt"),
+        ">" => Some("sgt"),
+        "<=" => Some("sle"),
+        ">=" => Some("sge"),
+        _ => None,
+    }
+}
+
+fn emit(ir: &mut String, program: &Program, numbers: &[usize], stage: &[usize]) -> Result<()> {
     for &r in stage {
         let inst = &program.code[r];
         if let Some(literal) = inst.op.strip_prefix("const ") {
@@ -144,7 +280,7 @@ fn emit(ir: &mut String, program: &Program, stage: &[usize]) -> Result<()> {
             writeln!(ir, "  %r{r} = add i64 0, {value}").unwrap();
             continue;
         }
-        let arg = |i: usize| inst.args[i];
+        let arg = |i: usize| numbers[inst.args[i]];
         let a = arg(0);
         match inst.op.as_str() {
             "!" => writeln!(ir, "  %r{r} = xor i64 %r{a}, 1").unwrap(),
@@ -164,11 +300,7 @@ fn emit(ir: &mut String, program: &Program, stage: &[usize]) -> Result<()> {
                 let pred = match op {
                     "==" => "eq",
                     "!=" => "ne",
-                    "<" => "slt",
-                    ">" => "sgt",
-                    "<=" => "sle",
-                    ">=" => "sge",
-                    _ => return Err("unsupported LLVM operation".into()),
+                    _ => signed_predicate(op).ok_or("unsupported LLVM operation")?,
                 };
                 writeln!(
                     ir,

@@ -328,6 +328,79 @@ class Runtime(unittest.TestCase):
             self.call("commit", "levels", env=self.offline)
             self.assertEqual(self.call("read", "levels", "r"), expected)
 
+    def test_wasm_repeated_large_integer_tests_share_translation_work(self):
+        # 3,777 live registers before sharing. Each row has its own answer,
+        # but many of the individual comparisons occur in several rows.
+        prefix = "input x: Int; "
+        policy = self.source("wide.rpl", prefix + "observer r budget 64; allow r x;")
+        rows = [" || ".join(f"x == {2**63 - 1 - i*j}" for j in range(1, 21))
+                for i in range(1, 65)]
+        program = self.source("wide.ras", prefix + "".join(f"reveal {row} to r;" for row in rows))
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=f"{2**63 - 2}\n")
+            self.call("prepare", "wide", program)
+            self.call("commit", "wide", env=self.offline)
+            self.assertEqual(self.call("read", "wide", "r"), "true\n" + "false\n" * 63)
+
+    @staticmethod
+    def large_integer_rows():
+        maximum = 2**63 - 1
+        rows = [[maximum - (20*i + 1)*j for j in range(1, 21)] for i in range(60)]
+        body = "".join("reveal " + " || ".join(f"x == {n}" for n in row) + " to r;"
+                       for row in rows)
+        return rows, body
+
+    def test_wasm_large_distinct_literals_and_input_order_fit_existing_fuel(self):
+        prefix = "input x: Int; input y: Int; "
+        policy = self.source("order.rpl", prefix + "observer r budget 65; allow r x; allow r y;")
+        maximum = 2**63 - 1
+        # Almost all constants differ. Sharing identical predicates alone
+        # leaves a module too large for the pinned engine's translation fuel.
+        rows, body = self.large_integer_rows()
+        program = self.source("order.ras", prefix + body + """
+            reveal x < y to r;
+            reveal y == x to r;
+            reveal (if y < x { y } else { x }) >= 9223372036854775806 to r;
+            reveal y != 9223372036854775807 to r when x <= y;
+        """)
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            for i, (x, y) in enumerate([(maximum-1, maximum), (0, -1), (-2**63, -2**63)]):
+                self.d = self.root / f"{backend}-{i}"
+                self.call("init", "--backend", backend, policy, self.d, data=f"{x}\n{y}\n")
+                self.call("prepare", "order", program)
+                self.call("commit", "order", env=self.offline)
+                expected = [x in row for row in rows] + [
+                    x < y, x == y, min(x, y) >= maximum-1, y != maximum if x <= y else "absent"]
+                self.assertEqual(self.call("read", "order", "r").splitlines(),
+                                 [str(v).lower() for v in expected])
+
+    def test_wasm_compact_integer_results_publish_the_original_host_values(self):
+        prefix = "input x: Int; input y: Int; "
+        policy = self.source("mixed.rpl", prefix + "observer r budget 128; allow r x; allow r y;")
+        maximum = 2**63 - 1
+        # An integer result used to disable the smaller encoding for all
+        # 1,200 comparisons, exhausting fuel only after successful prepare.
+        rows, body = self.large_integer_rows()
+        program = self.source("mixed.ras", prefix + body + """
+            reveal if x <= y { x } else { y } to r;
+            reveal 9223372036854775806 to r;
+            reveal x to r when x > y;
+            reveal y to r;
+        """)
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            for i, (x, y) in enumerate([(-2**63, maximum), (maximum, maximum-1), (0, 0)]):
+                self.d = self.root / f"{backend}-{i}"
+                self.call("init", "--backend", backend, policy, self.d, data=f"{x}\n{y}\n")
+                self.call("prepare", "mixed", program)
+                self.call("commit", "mixed", env=self.offline)
+                expected = [str(x in row).lower() for row in rows] + [
+                    str(min(x, y)), str(maximum-1), str(x) if x > y else "absent", str(y)]
+                self.assertEqual(self.call("read", "mixed", "r").splitlines(), expected)
+
     def test_wasm_resource_failure_cannot_commit_or_downgrade(self):
         policy = self.source("slots.rpl", "observer r budget 0;")
         for bad in (["--backend", "other"], ["--backend", "wasm", "--backend", "rust"]):

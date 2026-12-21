@@ -60,11 +60,15 @@ For a fixed scope suppress $q$ and write $H=H_q^t$. The `--measure` option repor
 | `step` | $W(E \mid B,H)$ | What is the largest split inside a current cell? |
 | `proposed` | $W((H,E) \mid B)$ | How many histories would the observer distinguish in total? |
 
-At a fixed baseline the number of joint histories is the sum, over feasible earlier histories, of the number of extensions of each. Each summand is between one and the maximum split. Therefore
+At a fixed baseline the number of joint histories is the sum, over feasible earlier histories, of the number of extensions of each. Each summand is between one and the maximum split. The largest split is itself contained in a joint history count for some baseline cell. Therefore
 
 $$
-W(H\mid B) \le W((H,E)\mid B) \le W(H\mid B)\,W(E\mid B,H).
+\max\{W(H\mid B),W(E\mid B,H)\} \le W((H,E)\mid B) \le W(H\mid B)\,W(E\mid B,H).
 $$
+
+Measurement uses both inequalities. A refinement witness already proves a step width of at least two. Without a witness the step width is one. If the previous width is one, the proposed width equals the step width. A replay leaves the proposed width equal to the previous width. For general steps the checker searches only between the maximum and product above. All three counts saturate at the copy limit and display `17+` when that limit is reached.
+
+Measurement happens before admission. The checker may use a structural upper bound on the actual trace, including all presence flags. It cannot assume the proposal satisfies authority, the budget, or the adaptive request rules. The measured widths never replace those checks.
 
 In the age example, the second threshold has a worst-case step cost of $\log_2 2 = 1$ bit. The lifetime cost would rise by $\log_2(3/2) \approx 0.585$ bits. A local cost and the increase in lifetime cost answer different questions.
 

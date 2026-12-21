@@ -1,16 +1,21 @@
 //! Translate violations of disclosure contracts into satisfiability queries.
 //! Registers describe one execution. Only symbolic input values vary per copy.
+mod order;
+mod support;
+mod tuple;
 mod width;
 use super::{
     policy::{Policy, Scope},
-    Inst, Program, Result, Ty,
+    Program, Result, Ty,
 };
 use std::{
+    collections::HashSet,
     env,
     fmt::Write as _,
     io::Write,
     process::{Command, Stdio},
 };
+use tuple::Tuple;
 pub(crate) use width::Values;
 
 const MAX_COPIES: usize = 17;
@@ -32,12 +37,11 @@ fn sort(ty: Ty) -> &'static str {
 fn reg(w: usize, r: usize) -> String {
     format!("w{w}_r{r}")
 }
-fn term(i: &Inst, w: usize) -> String {
-    let a = |n: usize| reg(w, i.args[n]);
-    if let Some(s) = i.op.strip_prefix("const ") {
+fn term(op: &str, a: impl Fn(usize) -> String) -> String {
+    if let Some(s) = op.strip_prefix("const ") {
         return s.to_owned(); // Only canonical numbers, booleans and unescaped ASCII strings.
     }
-    match i.op.as_str() {
+    match op {
         "select" => format!("(ite {} {} {})", a(0), a(1), a(2)),
         "!" => format!("(not {})", a(0)),
         op => {
@@ -108,6 +112,68 @@ fn solve(script: &str) -> Result<String> {
     Ok(answer.trim().to_string())
 }
 
+struct Pair<'a> {
+    baseline: &'a [usize],
+    given: &'a [usize],
+    observed: &'a [usize],
+}
+
+impl Pair<'_> {
+    fn determined(&self, program: &Program, values: &Values) -> bool {
+        // Agreement propagates forward through pure operations. Walk backward
+        // from the observations, stopping at agreed values. An uncovered input
+        // requires the exact check, even if another scope knows that input.
+        let mut seen: HashSet<_> = self
+            .baseline
+            .iter()
+            .chain(self.given)
+            .map(|&r| values.number(r))
+            .collect();
+        let mut pending = self.observed.to_vec();
+        while let Some(r) = pending.pop() {
+            let id = values.number(r);
+            if !seen.insert(id) {
+                continue;
+            }
+            let inst = &program.code[id];
+            if inst.op.starts_with("const ") {
+                continue;
+            }
+            if inst.args.is_empty() {
+                return false;
+            }
+            if let Some(selected) = values.ordered_choice(program, id) {
+                pending.push(selected);
+            } else {
+                pending.extend_from_slice(&inst.args);
+            }
+        }
+        true
+    }
+
+    fn condition(&self, program: &Program, values: &Values, live: &mut [bool]) -> String {
+        if self.determined(program, values) {
+            return "false".into();
+        }
+        // Only exact copies of an equality can be removed.
+        let unique = |columns: &[usize]| {
+            let mut seen = HashSet::new();
+            columns
+                .iter()
+                .map(|&r| values.number(r))
+                .filter(|&r| seen.insert(r))
+                .collect::<Vec<_>>()
+        };
+        let baseline = unique(self.baseline);
+        let given = unique(self.given);
+        let observed = unique(self.observed);
+        for &r in baseline.iter().chain(&given).chain(&observed) {
+            live[r] = true;
+        }
+        separation(&baseline, &given, &observed)
+    }
+}
+
 struct Problem<'a> {
     program: &'a Program,
     policy: &'a Policy,
@@ -116,67 +182,125 @@ struct Problem<'a> {
 }
 
 impl Problem<'_> {
+    fn closed_text(&self) -> bool {
+        !self
+            .policy
+            .inputs
+            .iter()
+            .any(|&r| self.program.code[r].ty == Ty::Text)
+    }
+
     // Exists a legal execution by default. In the support query, a third
     // execution is universally bound, including its SSA definitions.
-    fn world(&self, w: usize, universal: bool) -> (String, Vec<String>) {
+    fn world(&self, w: usize, universal: bool, live: &[bool]) -> (String, Vec<String>) {
         let mut pre = String::new();
         let mut constraints = vec![];
         // Without Text inputs every possible string originates at a literal.
         // Assign IDs in register order, identically in every world (including
         // the universal preservation copy). Only equality and select use Text.
-        let closed_text = !self
-            .policy
-            .inputs
-            .iter()
-            .any(|&r| self.program.code[r].ty == Ty::Text);
+        let closed_text = self.closed_text();
         let mut labels = std::collections::HashMap::new();
         for (r, i) in self.program.code.iter().enumerate() {
+            if !live[r] {
+                continue;
+            }
             let name = reg(w, r);
             let atom = closed_text && i.ty == Ty::Text;
             let ty = if atom { "Int" } else { sort(i.ty) };
+            let input = i.op.starts_with("input ");
             if universal {
                 write!(pre, "({name} {ty}) ").unwrap()
-            } else {
+            } else if input {
                 writeln!(pre, "(declare-const {name} {ty})").unwrap()
             }
-            if i.op.starts_with("input ") {
+            if input {
                 if !self.math_int && i.ty == Ty::Int {
                     constraints.push(format!(
                         "(<= (- 9223372036854775808) {name} 9223372036854775807)"
                     ));
                 }
-            } else if atom && i.op.starts_with("const ") {
+                continue;
+            }
+            let rhs = if atom && i.op.starts_with("const ") {
                 let next = labels.len();
-                let id = labels.entry(i.op.as_str()).or_insert(next);
-                constraints.push(format!("(= {name} {id})"));
+                labels.entry(i.op.as_str()).or_insert(next).to_string()
             } else {
-                constraints.push(format!("(= {name} {})", term(i, w)));
+                term(&i.op, |n| reg(w, i.args[n]))
+            };
+            if universal {
+                constraints.push(format!("(= {name} {rhs})"));
+            } else {
+                // Every derived register is total and SSA order guarantees
+                // its arguments have already been defined in this world.
+                writeln!(pre, "(define-fun {name} () {ty} {rhs})").unwrap();
             }
         }
         constraints.extend(self.policy.assumptions.iter().map(|&idx| reg(w, idx)));
         (pre, constraints)
     }
 
+    // Definitions are topologically ordered, so one reverse pass closes
+    // the supplied query roots and all assumptions over their operands.
+    fn include_domain_and_dependencies(&self, live: &mut [bool]) {
+        for &r in self.policy.inputs.iter().chain(&self.policy.assumptions) {
+            live[r] = true;
+        }
+        for (r, inst) in self.program.code.iter().enumerate().rev() {
+            if live[r] {
+                for &arg in &inst.args {
+                    live[arg] = true;
+                }
+            }
+        }
+    }
+
+    fn dependencies<'a>(&self, roots: impl Iterator<Item = &'a usize>) -> Vec<bool> {
+        let mut live = vec![false; self.program.code.len()];
+        for &id in roots {
+            live[id] = true;
+        }
+        self.include_domain_and_dependencies(&mut live);
+        live
+    }
+
     // A proof uses one fresh solver for the common domain and all of
     // its independent two-world checks. The tag travels with the exact
     // assertion that generated each answer, including for sparse scopes.
-    fn pairs<T>(&self, cases: impl Iterator<Item = (T, String)>) -> Result<Vec<(T, bool)>> {
-        let mut cases = cases.peekable();
-        let copies = if cases.peek().is_some() { 2 } else { 1 };
+    fn pairs<'a, T>(
+        &self,
+        values: &Values,
+        cases: impl Iterator<Item = (T, Pair<'a>)>,
+    ) -> Result<Vec<(T, bool)>> {
+        let mut live = vec![false; self.program.code.len()];
+        let mut checks = String::new();
+        let mut tags = Vec::new();
+        for (tag, pair) in cases {
+            let condition = pair.condition(self.program, values, &mut live);
+            writeln!(
+                checks,
+                "(push 1)\n(assert {condition})\n(check-sat)\n(pop 1)"
+            )
+            .unwrap();
+            tags.push(tag);
+        }
+        self.batch(tags, &checks, live)
+    }
+
+    fn batch<T>(&self, tags: Vec<T>, checks: &str, mut live: Vec<bool>) -> Result<Vec<(T, bool)>> {
+        // Keep the full legal input domain, even when every pair reduces
+        // to false. Both worlds use the same dependency-closed slice.
+        self.include_domain_and_dependencies(&mut live);
+        let copies = if tags.is_empty() { 1 } else { 2 };
         let mut smt = String::from("(set-option :timeout 5000)\n");
         for w in 0..copies {
-            let (defs, domain) = self.world(w, false);
+            let (defs, domain) = self.world(w, false, &live);
             smt.push_str(&defs);
             writeln!(smt, "(assert {})", and(domain)).unwrap();
         }
         // The two copies may be identical. Their joint domain is nonempty
         // exactly when one legal input exists.
         smt.push_str("(check-sat)\n");
-        let mut tags = Vec::new();
-        for (tag, condition) in cases {
-            writeln!(smt, "(push 1)\n(assert {condition})\n(check-sat)\n(pop 1)").unwrap();
-            tags.push(tag);
-        }
+        smt.push_str(checks);
         let response = solve(&smt)?;
         let mut answers = response.lines();
         if answers.clone().count() != tags.len() + 1 {
@@ -199,11 +323,16 @@ impl Problem<'_> {
             .collect()
     }
 
-    fn query_script(&self, copies: usize, conditions: Vec<String>) -> (String, Vec<String>) {
+    fn query_script(
+        &self,
+        copies: usize,
+        conditions: Vec<String>,
+        live: &[bool],
+    ) -> (String, Vec<String>) {
         let mut smt = String::from("(set-option :timeout 5000)\n");
         let mut names = vec![];
         for w in 0..copies {
-            let (defs, domain) = self.world(w, false);
+            let (defs, domain) = self.world(w, false, live);
             smt.push_str(&defs);
             writeln!(smt, "(assert {})", and(domain)).unwrap();
             for &r in &self.policy.inputs {
@@ -240,8 +369,9 @@ impl Problem<'_> {
         copies: usize,
         conditions: Vec<String>,
         witness: bool,
+        live: &[bool],
     ) -> Result<Option<String>> {
-        let (smt, names) = self.query_script(copies, conditions);
+        let (smt, names) = self.query_script(copies, conditions, live);
         match solve(&smt)?.as_str() {
             "unsat" => Ok(None),
             "sat" if witness => self.witness(smt, names).map(Some),
@@ -254,44 +384,76 @@ impl Problem<'_> {
     // At least n distinct traces within a single cell of the given baseline.
     fn distinct_traces(
         &self,
-        base: &[usize],
-        trace: &[usize],
+        base: &Tuple,
+        trace: &Tuple,
         n: usize,
         witness: bool,
     ) -> Result<Option<String>> {
         let mut clauses = Vec::new();
+        // All copies share the same domain and agree on the baseline. Any
+        // witness can be permuted into strict order without losing a slot.
+        let ordered = n > 2
+            && (self.closed_text() || trace.roots().all(|&r| self.program.code[r].ty != Ty::Text));
         for w in 1..n {
-            clauses.push(equal(base, 0, w));
-            for v in 0..w {
-                clauses.push(format!("(not {})", equal(trace, v, w)));
+            clauses.push(base.equal(0, w));
+            if ordered {
+                clauses.push(trace.ordered(self.program, w - 1, w));
+            } else {
+                for v in 0..w {
+                    clauses.push(format!("(not {})", trace.equal(v, w)));
+                }
             }
         }
-        self.query(n, clauses, witness)
+        // All witness copies need the same literal numbering and input
+        // names. The only additional roots are the two compared tuples.
+        let live = self.dependencies(base.roots().chain(trace.roots()));
+        self.query(n, clauses, witness, &live)
     }
 
-    // Search for the first impossible width. Never report an exact cardinality
-    // when the last query merely gives a lower bound.
-    fn width(&self, base: &[usize], trace: &[usize]) -> Result<String> {
-        if trace.is_empty() {
-            return Ok("1".into());
+    // Return min(actual width, MAX_COPIES). The caller supplies established
+    // lower and upper bounds on this capped value, never a policy allowance.
+    fn width(
+        &self,
+        base: &[usize],
+        trace: &[usize],
+        mut lo: usize,
+        upper: usize,
+        values: &Values,
+    ) -> Result<usize> {
+        if lo == upper || trace.is_empty() {
+            return Ok(lo);
         }
-        let (mut lo, mut hi) = (1, 2);
-        while self.distinct_traces(base, trace, hi, false)?.is_some() {
-            if hi == MAX_COPIES {
-                return Ok(format!("{MAX_COPIES}+"));
+        // Measurement precedes admission. Only the actual trace can supply
+        // this bound, with every tag included and no reliance on authority.
+        let limit = values
+            .bound(self.program, base, trace, self.math_int)
+            .capped(upper);
+        if lo > limit {
+            return Err("inconsistent width bounds".into());
+        }
+        if lo == limit {
+            return Ok(lo);
+        }
+        let (base, trace) = values.tuples(self.program, base, trace);
+        // Grow the feasible lower bound, then bisect below the first
+        // impossible size. Never submit a query beyond the proven cap.
+        while lo < limit {
+            let mut hi = (2 * lo).min(limit);
+            if self.distinct_traces(&base, &trace, hi, false)?.is_some() {
+                lo = hi;
+                continue;
             }
-            lo = hi;
-            hi = (2 * hi).min(MAX_COPIES);
-        }
-        while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2;
-            if self.distinct_traces(base, trace, mid, false)?.is_some() {
-                lo = mid;
-            } else {
-                hi = mid;
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if self.distinct_traces(&base, &trace, mid, false)?.is_some() {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
             }
+            break;
         }
-        Ok(lo.to_string())
+        Ok(lo)
     }
 
     fn report_refinement(
@@ -299,24 +461,36 @@ impl Problem<'_> {
         scope: &Scope,
         prior: usize,
         split: bool,
-        measure: bool,
+        measure: Option<&Values>,
     ) -> Result<()> {
         let (history, next) = scope.trace.split_at(prior);
         let kind = if split { "REFINES" } else { "UNCHANGED" };
-        if measure {
+        if let Some(values) = measure {
             let mut current = scope.known.clone();
             current.extend_from_slice(history);
-            let before = self.width(&scope.known, history)?;
+            let before = self.width(&scope.known, history, 1, MAX_COPIES, values)?;
             let step = if split {
-                self.width(&current, next)?
+                // The refinement witness already proves two distinct answers.
+                self.width(&current, next, 2, MAX_COPIES, values)?
             } else {
-                "1".into()
+                1
             };
-            let total = if split {
-                self.width(&scope.known, &scope.trace)?
-            } else {
-                before.clone()
-            };
+            // Every old class has at least one continuation and at most
+            // step of them. One class attains the maximum step width.
+            let total = self.width(
+                &scope.known,
+                &scope.trace,
+                before.max(step),
+                (before * step).min(MAX_COPIES),
+                values,
+            )?;
+            let [before, step, total] = [before, step, total].map(|width| {
+                if width == MAX_COPIES {
+                    format!("{width}+")
+                } else {
+                    width.to_string()
+                }
+            });
             report!(
                 self,
                 "{kind} {} | widths before={before} step={step} proposed={total}",
@@ -328,53 +502,117 @@ impl Problem<'_> {
         Ok(())
     }
 
-    fn verify(&self, s: &Scope, values: &Values, unauthorized: bool) -> Result<bool> {
-        let baseline = equal(&s.known, 0, 1);
-        // A requester can only choose a question from its own earlier
-        // observations. Even an authorized answer cannot justify asking itself.
-        // Groups follow all their members in policy order. A group may
-        // observe a request but may never make the choice for a member.
-        for gate in s.gates.iter().filter(|g| g.request && s.individual()) {
-            let mut prior = s.known.clone();
-            prior.extend_from_slice(&s.trace[..gate.prefix]);
-            let decision = &s.trace[gate.prefix..=gate.prefix];
-            if let Some(w) = self.distinct_traces(&prior, decision, 2, true)? {
-                report!(self,
-                    "DENY {} | strategy at line {}: identical prior knowledge, different request decisions\n{w}",
-                    s.name, gate.line
-                );
+    // One fresh batch per requester. Equality on the strict prefix grows
+    // monotonically. The current tag, payload and all later observations
+    // must remain unconstrained when we ask if this decision can differ.
+    fn strategy(&self, s: &Scope) -> Result<bool> {
+        let gates: Vec<_> = s.gates.iter().filter(|g| g.request).collect();
+        let Some(last) = gates.last() else {
+            return Ok(true);
+        };
+        let mut live = vec![false; self.program.code.len()];
+        for &id in s.known.iter().chain(&s.trace[..=last.prefix]) {
+            live[id] = true;
+        }
+        let mut checks = format!("(assert {})\n", equal(&s.known, 0, 1));
+        let mut start = 0;
+        for gate in &gates {
+            let prefix = equal(&s.trace[start..gate.prefix], 0, 1);
+            let decision = equal(&s.trace[gate.prefix..=gate.prefix], 0, 1);
+            writeln!(
+                checks,
+                "(assert {prefix})\n(push 1)\n(assert (not {decision}))\n(check-sat)\n(pop 1)"
+            )
+            .unwrap();
+            // The next prefix includes this tag as well as its masked answer.
+            start = gate.prefix;
+        }
+        for (gate, violation) in self.batch(gates, &checks, live)? {
+            if violation {
+                if self.verbose {
+                    let mut prior = s.known.clone();
+                    prior.extend_from_slice(&s.trace[..gate.prefix]);
+                    let decision = &s.trace[gate.prefix..=gate.prefix];
+                    let w = self
+                        .distinct_traces(&Tuple::raw(&prior), &Tuple::raw(decision), 2, true)?
+                        .ok_or("inconsistent request strategy witness")?;
+                    report!(self,
+                        "DENY {} | strategy at line {}: identical prior knowledge, different request decisions\n{w}",
+                        s.name, gate.line
+                    );
+                }
                 return Ok(false);
             }
         }
-        if unauthorized {
-            // A missing message alone can be the witness, even if every
-            // transmitted payload is a constant.
-            if !self.verbose {
-                return Ok(false);
+        Ok(true)
+    }
+
+    // Once authority has failed, find the first gate whose presence alone
+    // distinguishes worlds. Separate push/pop checks keep gates independent.
+    fn authority_witness(&self, s: &Scope, values: &Values) -> Result<()> {
+        let mut live = vec![false; self.program.code.len()];
+        for &r in s.known.iter().chain(&s.allowed) {
+            live[r] = true;
+        }
+        let mut gates = Vec::new();
+        let mut seen = HashSet::new();
+        let mut checks = format!(
+            "(assert {})\n(assert {})\n",
+            equal(&s.known, 0, 1),
+            equal(&s.allowed, 0, 1)
+        );
+        for gate in &s.gates {
+            let tag = s.trace[gate.prefix];
+            if seen.insert(values.number(tag)) {
+                gates.push(gate);
+                live[tag] = true;
+                let same = equal(&[tag], 0, 1);
+                writeln!(
+                    checks,
+                    "(push 1)\n(assert (not {same}))\n(check-sat)\n(pop 1)"
+                )
+                .unwrap();
             }
-            for gate in &s.gates {
-                let tag = s.trace[gate.prefix];
-                let presence = vec![
-                    baseline.clone(),
-                    equal(&s.allowed, 0, 1),
-                    format!("(not {})", equal(&[tag], 0, 1)),
-                ];
-                if let Some(pair) = self.query(2, presence, true)? {
-                    report!(self,
-                        "DENY {} | authority at line {}: presence versus silence reveals a forbidden distinction\n{pair}",
-                        s.name, gate.line
-                    );
-                    return Ok(false);
-                }
-            }
-            let bad = separation(&s.known, &s.allowed, &s.trace);
-            let (smt, names) = self.query_script(2, vec![bad]);
-            let w = self.witness(smt, names)?;
+        }
+        let first = if gates.is_empty() {
+            None
+        } else {
+            self.batch(gates, &checks, live)?
+                .into_iter()
+                .find_map(|(gate, differs)| differs.then_some(gate))
+        };
+        // Regenerate the exact failing condition, including every input
+        // name even when an input plays no role in this observation.
+        let observed = first.map_or(s.trace.as_slice(), |g| &s.trace[g.prefix..=g.prefix]);
+        let live = self.dependencies(s.known.iter().chain(&s.allowed).chain(observed));
+        let bad = separation(&s.known, &s.allowed, observed);
+        let (smt, names) = self.query_script(2, vec![bad], &live);
+        let w = self.witness(smt, names)?;
+        if let Some(gate) = first {
+            report!(self,
+                "DENY {} | authority at line {}: presence versus silence reveals a forbidden distinction\n{w}",
+                s.name, gate.line
+            );
+        } else {
             report!(
                 self,
                 "DENY {} | authority: same baseline and permission, different outputs\n{w}",
                 s.name
             );
+        }
+        Ok(())
+    }
+
+    fn verify(&self, s: &Scope, values: &Values, unauthorized: bool) -> Result<bool> {
+        // Only individual observers can choose a question. Neither a
+        // coalition nor a capability can supply missing knowledge.
+        if s.individual() && !self.strategy(s)? {
+            return Ok(false);
+        }
+        if unauthorized {
+            if self.verbose {
+                self.authority_witness(s, values)?;
+            }
             return Ok(false);
         }
         // Once authority holds, either the permission or the transcript
@@ -394,6 +632,11 @@ impl Problem<'_> {
         }
         charged.extend_from_slice(&s.trace[start..]);
         let bound = width(&charged).min(width(&s.allowed));
+        // Only whole-tuple equalities can share this projection. Authority
+        // and adaptive prefix checks above still see every original slot.
+        let projected = std::cell::OnceCell::new();
+        let projection =
+            || projected.get_or_init(|| values.tuples(self.program, &s.known, &s.trace));
         let method = if bound <= s.budget.into() {
             format!("static bound <= {bound} bits")
         } else {
@@ -407,7 +650,8 @@ impl Problem<'_> {
                     s.name
                 ));
             };
-            if let Some(values) = self.distinct_traces(&s.known, &s.trace, copies, true)? {
+            let (base, trace) = projection();
+            if let Some(values) = self.distinct_traces(base, trace, copies, true)? {
                 report!(self,
                     "DENY {} | budget {} bits: {copies} distinct transcripts in one baseline cell\n{values}",
                     s.name, s.budget
@@ -416,17 +660,25 @@ impl Problem<'_> {
             }
             format!("{copies}-copy budget proof")
         };
+        let needs_query = if s.protected.is_empty() {
+            Vec::new()
+        } else {
+            self.needs_support_query(s, values)
+        };
         for &(target, policy_line) in &s.protected {
+            if !needs_query[target] {
+                continue;
+            }
             // x and y agree at baseline, but no z with x's transcript
             // in that cell can realize y's target value.
-            let (vars, mut constraints) = self.world(2, true);
-            constraints.extend([
-                equal(&s.known, 0, 2),
-                equal(&s.trace, 0, 2),
-                equal(&[target], 1, 2),
-            ]);
+            // Use the same roots in all three worlds. In particular, the
+            // quantified copy must agree on the encoding of Text labels.
+            let (base, trace) = projection();
+            let live = self.dependencies(base.roots().chain(trace.roots()).chain([&target]));
+            let (vars, mut constraints) = self.world(2, true, &live);
+            constraints.extend([base.equal(0, 2), trace.equal(0, 2), equal(&[target], 1, 2)]);
             let missing = format!("(forall ({vars}) (not {}))", and(constraints));
-            if let Some(w) = self.query(2, vec![baseline.clone(), missing], true)? {
+            if let Some(w) = self.query(2, vec![base.equal(0, 1), missing], true, &live)? {
                 report!(self,
                     "DENY {} | preserve: case0's transcript excludes case1's target (policy line {policy_line})\n{w}",
                     s.name
@@ -461,9 +713,18 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
         .scopes
         .iter()
         .filter(|s| !s.trace.is_empty())
-        .map(|s| (s, separation(&s.known, &s.allowed, &s.trace)));
-    let answers = problem.pairs(checks)?;
+        .map(|s| {
+            (
+                s,
+                Pair {
+                    baseline: &s.known,
+                    given: &s.allowed,
+                    observed: &s.trace,
+                },
+            )
+        });
     let values = Values::new(program);
+    let answers = problem.pairs(&values, checks)?;
     for (scope, unauthorized) in answers {
         if !problem.verify(scope, &values, unauthorized)? {
             return Ok(false);
@@ -503,12 +764,20 @@ pub fn refines_history(
     }
     let checks = policy.scopes.iter().zip(prior).filter_map(|(s, &len)| {
         let (history, next) = s.trace.split_at(len);
-        (!next.is_empty()).then(|| ((s, len), separation(&s.known, history, next)))
+        (!next.is_empty()).then_some((
+            (s, len),
+            Pair {
+                baseline: &s.known,
+                given: history,
+                observed: next,
+            },
+        ))
     });
+    let values = Values::new(program);
     let mut changed = false;
-    for ((scope, len), split) in problem.pairs(checks)? {
+    for ((scope, len), split) in problem.pairs(&values, checks)? {
         if verbose {
-            problem.report_refinement(scope, len, split, measure)?;
+            problem.report_refinement(scope, len, split, measure.then_some(&values))?;
         }
         changed |= split;
     }
@@ -524,18 +793,28 @@ pub(crate) struct Rewrite {
     pub when: Option<usize>,
 }
 
-fn rewrite_domain(program: &Program, policy: &Policy) -> String {
+const REWRITE_OPTIONS: &str = "(set-option :timeout 250)\n";
+
+fn rewrite_domain(program: &Program, policy: &Policy, proposals: &[Rewrite]) -> String {
     let problem = Problem {
         program,
         policy,
         math_int: false,
         verbose: false,
     };
-    let (defs, domain) = problem.world(0, false);
-    format!(
-        "(set-option :timeout 250)\n{defs}(assert {})\n",
-        and(domain)
-    )
+    // A candidate can be a policy-only expression. The old output slice
+    // alone does not necessarily include its definition or the guard.
+    let mut live = vec![false; program.code.len()];
+    for p in proposals {
+        live[p.original] = true;
+        live[p.replacement] = true;
+        if let Some(guard) = p.when {
+            live[guard] = true;
+        }
+    }
+    problem.include_domain_and_dependencies(&mut live);
+    let (defs, domain) = problem.world(0, false, &live);
+    format!("{REWRITE_OPTIONS}{defs}(assert {})\n", and(domain))
 }
 
 fn difference(program: &Program, p: &Rewrite) -> Result<String> {
@@ -550,22 +829,35 @@ fn difference(program: &Program, p: &Rewrite) -> Result<String> {
     ))
 }
 
+// A successful ordinary proof covers only the submitted pairs. A
+// universal one may also be instantiated by the matching rule below.
+pub(crate) struct JointProof {
+    universal: Option<String>,
+}
+
 // One legal input falsifying any pair invalidates the entire proposed tuple.
 // Never infer which individual pairs hold from a satisfiable disjunction.
 pub(crate) fn check_joint_rewrite(
     program: &Program,
     policy: &Policy,
+    values: &Values,
     proposals: &[Rewrite],
-) -> Result<bool> {
-    let mut smt = rewrite_domain(program, policy);
-    smt.push_str("(assert (or");
-    for p in proposals {
-        write!(smt, " {}", difference(program, p)?).unwrap();
-    }
-    smt.push_str("))\n(check-sat)\n");
-    match solve(&smt)?.as_str() {
-        "unsat" => Ok(true),
-        "sat" | "unknown" => Ok(false),
+) -> Result<Option<JointProof>> {
+    let universal = values.choice_query(program, proposals);
+    let response = if let Some(query) = &universal {
+        solve(query)?
+    } else {
+        let mut smt = rewrite_domain(program, policy, proposals);
+        smt.push_str("(assert (or");
+        for p in proposals {
+            write!(smt, " {}", difference(program, p)?).unwrap();
+        }
+        smt.push_str("))\n(check-sat)\n");
+        solve(&smt)?
+    };
+    match response.as_str() {
+        "unsat" => Ok(Some(JointProof { universal })),
+        "sat" | "unknown" => Ok(None),
         _ => Err("unexpected joint rewrite result".into()),
     }
 }
@@ -578,7 +870,7 @@ pub(crate) fn check_rewrites(
     if proposals.is_empty() {
         return Ok(vec![]);
     }
-    let mut smt = rewrite_domain(program, policy);
+    let mut smt = rewrite_domain(program, policy, proposals);
     for p in proposals {
         writeln!(
             smt,

@@ -20,7 +20,7 @@ A fresh address space separates ordinary memory. A child running with the operat
 | Candidate result | Checks every word against Rust | May return one bounded reply |
 | Commit | Rechecks authority and serializes publication | No operation for publication |
 
-A worker can see secret integers, Boolean values, text equality, literal IDs and program structure. A program can depend on every input. Slicing reduces what crosses the boundary and does not guarantee secrecy from the evaluator.
+A worker can see secret integers or their [order codes](wasm.md#3-a-scalar-interface), Boolean values, text equality, literal IDs and program structure. A program can depend on every input. Slicing reduces what crosses the boundary and does not guarantee secrecy from the evaluator.
 
 ```text
 Trusted host                                    Fresh child
@@ -54,7 +54,7 @@ $$
 
 Here $S$ denotes committed history and mailboxes immediately before the attempted publication. A failed prepared commit also retains its pending approval. This assumes the child cannot alter host state outside the protocol and the trusted host and storage operate correctly.
 
-**Argument.** The host fixes the recipient, ordering, output size and types from the approved graph. Each pair consists of a presence word and a payload word. The parent compares both, including padding for an absent message. It constructs mail from its own reference registers only after agreement. A wrong response therefore cannot select a new message, destination or charge. Induction gives the same records as Rust for the same sequence of successful commits.
+**Argument.** The host fixes the recipient, ordering, output size and types from the approved graph. Each pair consists of a presence word and a payload word. The parent compares both, including padding for an absent message. For a compact integer module it computes the expected code from its own reference value and the same input and literal ordering. It never uses a worker-supplied word as an index into the host’s integer table. It constructs mail from its own reference registers only after agreement. A wrong response therefore cannot select a new message, destination or charge. Induction gives the same records as Rust for the same sequence of successful commits.
 
 **The gap is availability.** Even an exact match cannot prove the child honestly ran the module. A hostile worker could choose whether to return a correct answer as a function of a secret. If an observer sees success, failure or latency, that choice can reveal information. For example, a worker that exits only for members reveals membership to anyone who sees that exit. The theorem covers the content of successful publications. A stronger system must model observable failure, scheduling, retries and timing as additional events or hide them under a separate trusted protocol.
 

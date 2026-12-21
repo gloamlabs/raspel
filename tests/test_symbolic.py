@@ -78,6 +78,31 @@ class Symbolic(unittest.TestCase):
         self.assertIn("policy line 4", self.invoke(p, s, 1, output=path))
         self.assertFalse(path.exists())
 
+    def test_joint_width_rounds_once_across_threshold_groups(self):
+        for count in (3, 41, 200):
+            prefix = "".join(f"input x{i}: Int; " for i in range(count))
+            allowed = "".join(f"allow r x{i}; " for i in range(count))
+            source = prefix + "".join(
+                f"reveal x{i} >= 0 to r; reveal x{i} >= 1 to r; " for i in range(count))
+            bits = (3 ** count - 1).bit_length()
+            rules = prefix + f"observer r budget {bits}; " + allowed
+            self.assertIn(f"static bound <= {bits} bits", self.invoke(rules, source, math=True))
+            tighter = prefix + f"observer r budget {bits - 1}; " + allowed
+            if count == 3:
+                self.assertIn("17 distinct transcripts", self.invoke(tighter, source, 1, math=True))
+            else:
+                self.assertIn("INCONCLUSIVE", self.invoke(tighter, source, 2, math=True))
+
+    def test_joint_width_combines_labels_and_thresholds(self):
+        prefix = "input x: Int; input y: Int; input z: Int; "
+        rules = prefix + "observer r budget 5; allow r x; allow r y; allow r z;"
+        source = prefix + (
+            'reveal x >= 0 to r; reveal x >= 1 to r; '
+            'reveal if y < 0 { "low" } else { if y == 0 { "mid" } else { "high" } } to r; '
+            'reveal if z < 0 { 0 } else { if z == 0 { 1 } else { 2 } } to r;')
+        for math in (False, True):
+            self.assertIn("static bound <= 5 bits", self.invoke(rules, source, math=math))
+
     def test_nontrivial_scale(self):
         inputs = " ".join(f"input b{i}: Bool;" for i in range(256))
         predicate = " && ".join(f"b{i}" for i in range(256))
@@ -189,6 +214,134 @@ class Symbolic(unittest.TestCase):
         self.assertIn("DENY both | authority", denial)
         self.assertIn("empty input domain", self.invoke(rules + " assume x && !x;", src, 2))
 
+    def capture_last_query(self):
+        capture = self.root / "last.smt2"
+        wrapper = self.root / "capture-z3"
+        wrapper.write_text('#!/bin/sh\ncat > "$CAPTURE"\nexec "$SOLVER" "$@" < "$CAPTURE"\n')
+        wrapper.chmod(0o700)
+        env = dict(os.environ, RASPEL_Z3=str(wrapper), CAPTURE=str(capture),
+                   SOLVER=shutil.which(os.environ.get("RASPEL_Z3", "z3")))
+        return capture, env
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_pair_slicing_keeps_assumptions_and_only_live_dependencies(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input y: Int; input z: Int; "
+        rules = prefix + ("assume x == y; observer r budget 1; allow r x >= 3; "
+                          "observer a budget 1; knows a z; allow a x; "
+                          "observer idle budget 1; allow idle z > 777;")
+        # a is determined locally. r needs the assumption linking two inputs.
+        src = prefix + "let unused = z > 999; reveal x >= z to a; "
+        release = "reveal y >= 3 to r; "
+        self.invoke(rules, src + release, env=env)
+        script = capture.read_text()
+        self.assertIn("(assert false)", script)
+        self.assertNotIn("777", script)
+        self.assertNotIn("999", script)
+        proof = self.invoke(rules, src + release * 80, env=env)
+        self.assertIn("PASS r | releases=80", proof)
+        repeated = capture.read_text()
+        # Only input registers are solver variables. Derived names are
+        # definitions in dependency order in each of the two worlds.
+        self.assertEqual(script.count("(declare-const "), 6)
+        self.assertIn("(define-fun w0_", script)
+        self.assertIn("(define-fun w1_", script)
+        for token in ("(declare-const ", "(define-fun ", "(= ", "(check-sat)"):
+            self.assertEqual(script.count(token), repeated.count(token))
+        denial = self.invoke(rules, src + release + "reveal y > 3 to r;", 1)
+        self.assertIn("DENY r | authority", denial)
+        self.assertIn("case0_y", denial)
+        self.assertIn("empty input domain", self.invoke(rules + " assume x != y;", src, 2))
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_authority_diagnostics_keep_first_bad_gate_and_all_input_names(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Bool; input y: Bool; input z: Int; "
+        rules = prefix + "observer r budget 3; allow r x;"
+        start = prefix + "let unused = z > 9876;\n" + "reveal false to r when x;\n" * 8
+        denied = start + "reveal true to r when y;\n" * 2 + "reveal true to r when z < 0;"
+        result = self.invoke(rules, denied, 1, env=env)
+        self.assertIn("authority at line 10: presence versus silence", result)
+        self.assertIn("case1_z", result)
+        self.assertNotIn("9876", capture.read_text())
+        payload = self.invoke(rules, start + "reveal y to r when x;", 1, env=env)
+        self.assertIn("authority: same baseline and permission", payload)
+        self.assertIn("case0_z", payload)
+        self.assertNotIn("9876", capture.read_text())
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_preservation_can_mix_inputs_with_shared_baseline(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input g: Bool; input secret: Text; "
+        rules = prefix + ('assume secret == "red" || g; assume x >= 0 || g; '
+                          'observer r budget 11; knows r g; allow r x; preserve r secret;')
+        source = prefix + "".join(f"reveal x >= {i} to r; " for i in range(1024))
+        # g is fixed within a baseline cell. The two assumptions may take
+        # their remaining inputs from different legal executions.
+        for math in (False, True):
+            result = self.invoke(rules, source, math=math, env=env)
+            self.assertIn("protected=1", result)
+            self.assertNotIn("(forall ", capture.read_text())
+        # The shortcut cannot make an empty domain pass.
+        self.assertIn("empty input domain", self.invoke(rules + " assume !g && g;", source, 2))
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_support_splits_only_required_conjunctions(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input z: Bool; input g: Bool; "
+        rules = prefix + "observer r budget 11; knows r g; allow r x; "
+        source = prefix + "".join(f"reveal x >= {i} to r; " for i in range(1, 1025))
+        for extra in ("assume (x >= 0 || g) && ((z || g) && x >= 0); preserve r z;",
+                      "knows r x >= 42; preserve r !(x >= 42);"):
+            self.invoke(rules + extra, source, env=env)
+            self.assertNotIn("(forall ", capture.read_text())
+
+        # In the false cell of the conjunction, a positive x forces z=false.
+        for condition in ("assume !(x >= 1 && z);", "knows r x >= 1 && z;"):
+            denied = self.invoke(rules + condition + " preserve r z;",
+                                 prefix + "reveal x >= 1 to r;", 1)
+            self.assertIn("DENY r | preserve", denied)
+
+    def test_preservation_keeps_transitive_constraints_and_each_target(self):
+        prefix = "input x: Bool; input y: Bool; input z: Bool; input spare: Bool; "
+        observer = "observer r budget 1; allow r x; preserve r spare; preserve r z;"
+        src = prefix + "reveal x to r;"
+        self.invoke(prefix + observer, src)
+        # The first protected value is independent. The second is coupled
+        # indirectly, through assumptions or through known composite facts.
+        for link in ("assume x == y; assume y == z;",
+                     "knows r x == y; knows r y == z;",
+                     "assume x == y; knows r y == z;"):
+            self.assertIn("DENY r | preserve", self.invoke(prefix + observer + link, src, 1))
+        # A constant payload can still reveal the target through presence.
+        guard = prefix + "reveal false to r when z;"
+        self.assertIn("DENY r | preserve", self.invoke(
+            prefix + observer + " allow r z;", guard, 1))
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_preservation_slices_all_worlds_with_one_literal_order(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Bool; input y: Bool; input z: Bool; input spare: Int; "
+        rules = prefix + ('assume x == z; observer r budget 1; allow r x; allow r y; '
+                          'allow r if x { "unused" } else { "blue" }; '
+                          'preserve r if y { "red" } else { "blue" };')
+        src = prefix + ('let unused = spare > 9876; '
+                        'reveal if x != y { "blue" } else { "red" } to r;')
+        # The parity alone leaves both labels possible. Knowing z determines
+        # x under the assumption, so the same release then determines y.
+        self.invoke(rules, src, env=env)
+        script = capture.read_text()
+        self.assertIn("(forall ", script)
+        self.assertIn("(define-fun w0_", script)
+        self.assertIn("(define-fun w1_", script)
+        self.assertNotIn("(define-fun w2_", script)
+        self.assertIn("(= w2_", script)
+        self.assertNotIn("9876", script)
+        denial = self.invoke(rules + " knows r z;", src, 1, env=env)
+        self.assertIn("DENY r | preserve", denial)
+        self.assertIn("case1_spare", denial)
+        self.assertNotIn("9876", capture.read_text())
+
     def test_paired_history_uses_each_scopes_own_prefix(self):
         prefix = "input x: Bool; input y: Bool; "
         self.new_session(prefix + "observer a budget 1; allow a x; observer idle budget 0; "
@@ -237,6 +390,187 @@ class Symbolic(unittest.TestCase):
         for scope in ("merchant", "coverage", "checkout"):
             self.assertIn("PASS " + scope, proof)
         self.assertEqual(counter.read_text().splitlines(), ["start"])
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_exact_width_slice_preserves_baseline_and_complete_witness_inputs(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input y: Int; input z: Int; "
+        rules = prefix + ("assume x >= 0 && x < 6; observer r budget 2; "
+                          "knows r x >= 3; allow r x;")
+        src = prefix + "let unused = z > 999; reveal x to r;"
+        self.assertIn("5-copy budget proof", self.invoke(rules, src, env=env))
+        script = capture.read_text()
+        self.assertIn("case4_z", script)
+        self.assertNotIn(" 999)", script)
+        denial = self.invoke(rules.replace("knows r x >= 3;", ""), src, 1, env=env)
+        self.assertIn("5 distinct transcripts", denial)
+        for name in ("x", "y", "z"):
+            self.assertIn("case4_" + name, denial)
+        self.assertNotIn(" 999)", capture.read_text())
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_exact_queries_project_complete_tuples_in_dependency_order(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input spare: Int; input g: Bool; "
+        rules = prefix + ("assume x >= 0 && x < 16; observer r budget 4; "
+                          "knows r g; knows r !g; allow r x;")
+        # The last answer and the baseline determine all earlier slots.
+        src = prefix + ("reveal x >= 999 to r; reveal g to r; " * 64) + "reveal x to r;"
+        proof = self.invoke(rules, src, env=env)
+        self.assertIn("releases=129 | 17-copy budget proof", proof)
+        self.assertNotIn(" 999)", capture.read_text())
+        self.assertIn("case16_spare", capture.read_text())
+        denial = self.invoke(rules + " preserve r x >= 1;", src, 1, env=env)
+        self.assertIn("DENY r | preserve", denial)
+        self.assertNotIn(" 999)", capture.read_text())
+        self.new_session(rules)
+        self.assertIn("widths before=1 step=16 proposed=16", self.propose(src, measure=True))
+
+    def test_preservation_of_large_threshold_trace_depends_on_first_band(self):
+        prefix = "input x: Int; input secret: Bool; "
+        rules = prefix + "observer r budget 11; allow r x; preserve r secret;"
+        src = prefix + "".join(f"reveal x >= {k} to r; " for k in range(1, 1025))
+        # x=0 allows either value of secret in the bottom band. Moving
+        # the assumption by one rules out secret=false throughout it.
+        for math in (False, True):
+            self.invoke(rules + " assume x >= 0 || secret;", src, math=math)
+            denied = self.invoke(rules + " assume x >= 1 || secret;", src, 1, math=math)
+            self.assertIn("DENY r | preserve", denied)
+            self.assertIn("case1_secret", denied)
+
+    def test_regular_cuts_preserve_every_point_in_a_band(self):
+        prefix = "input x: Int; input secret: Bool; "
+        rules = prefix + "observer r budget 11; allow r x; preserve r secret;"
+        src = prefix + "".join(f"reveal {5*k} <= x to r; " for k in range(1024, 0, -1))
+        # Only x=4 admits secret=false in the first band. Moving the
+        # assumption to the first cut removes this last possibility.
+        for math in (False, True):
+            self.invoke(rules + " assume x >= 4 || secret;", src, math=math)
+            denied = self.invoke(rules + " assume x >= 5 || secret;", src, 1, math=math)
+            self.assertIn("DENY r | preserve", denied)
+            self.assertIn("case1_secret", denied)
+
+    def test_fragmented_runs_keep_preservation_tractable(self):
+        prefix = "input x: Int; input secret: Bool; "
+        rules = prefix + ("assume x >= 4 || secret; observer r budget 8; "
+                          "allow r x; preserve r secret;")
+        cuts = [5 + 18 * i + offset for i in range(64) for offset in (0, 5, 10)]
+        src = prefix + "".join(f"reveal x >= {k} to r; " for k in cuts)
+        self.invoke(rules, src)
+
+    def test_regular_cuts_count_bands_across_duplicates_and_complements(self):
+        prefix = "input x: Int; "
+        rules = prefix + "assume x >= 0 && x < 80; observer r budget 4; allow r x;"
+        src = prefix + "".join(
+            f"reveal x >= {k} to r; reveal {k} > x to r; " for k in range(315, -1, -5))
+        self.new_session(rules)
+        self.assertIn("step=16 proposed=16", self.propose(src, measure=True))
+
+    def test_regular_cuts_can_extend_one_beyond_machine_range(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 2; allow r x;"
+        limit = (1 << 63) - 1
+        src = prefix + "".join(f"reveal x > {limit - k} to r; " for k in (15, 10, 5, 0))
+        self.invoke(rules, src)
+        self.assertIn("5 distinct transcripts", self.invoke(rules, src, 1, math=True))
+
+    def test_exact_bands_keep_gaps_separate_sources_and_baselines(self):
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + ("assume x >= 0 && x <= 6 && y >= 0 && y <= 2; "
+                          "observer r budget 4; allow r x; allow r y;")
+        # Cuts 1, 2, 5 and 6 leave 2..4 indistinguishable. Two cuts
+        # on y yield three independent classes, for 5 * 3 = 15.
+        src = prefix + ("reveal x < 5 to r; reveal 1 <= x to r; reveal y < 1 to r; "
+                        "reveal x > 1 to r; reveal 5 < x to r; reveal y >= 2 to r;")
+        self.new_session(rules)
+        self.assertIn("step=15 proposed=15", self.propose(src, measure=True))
+        # Presence splits one class within the gap for each y. When y's
+        # band is already known there are six answers per baseline cell.
+        more = src + " reveal false to r when x == 3;"
+        self.assertIn("17 distinct transcripts", self.invoke(rules, more, 1))
+        known = rules.replace("budget 4", "budget 3") + " knows r y >= 1; knows r 1 < y;"
+        self.assertIn("9-copy budget proof", self.invoke(known, more))
+        self.assertIn("5 distinct transcripts", self.invoke(
+            known.replace("budget 3", "budget 2"), more, 1))
+
+    def test_projection_keeps_silence_and_does_not_invert_a_comparison(self):
+        prefix = "input x: Int; input g: Bool; "
+        rules = prefix + ("assume x >= 0 && x < 2; observer r budget 1; "
+                          "knows r x >= 0; allow r x; allow r g;")
+        # The guarded zero has the same payload on both paths, but its
+        # presence varies independently of x. The comparison fixes no x.
+        src = prefix + "reveal 0 to r when g; reveal x to r; reveal x to r;"
+        self.assertIn("3 distinct transcripts", self.invoke(rules, src, 1))
+
+    def test_ordered_exact_width_at_copy_limit(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 4; allow r x;"
+        src = prefix + "reveal x to r;"
+        for math in (True, False):
+            bounded = rules + "assume x >= 0 && x < 16;"
+            self.assertIn("17-copy budget proof", self.invoke(bounded, src, math=math))
+            # A witness necessarily includes negative values.
+            wide = rules + "assume x <= 1;"
+            result = self.invoke(wide, src, 1, math=math)
+            self.assertIn("17 distinct transcripts", result)
+            self.assertIn("case16_x", result)
+        self.new_session(rules + "assume x >= 0 && x < 16;")
+        self.assertIn("widths before=1 step=16 proposed=16", self.propose(src, measure=True))
+
+    def test_ordered_exact_width_preserves_ties_tags_and_baselines(self):
+        prefix = "input x: Int; input group: Bool; "
+        rules = prefix + ("assume x >= 0 && x <= 8; observer r budget 4; "
+                          "knows r group; allow r x;")
+        # The absent answer and the present zero have equal padding. The
+        # leading fields tie for several rows and the baseline must be fixed.
+        src = prefix + ('reveal group to r; reveal if x < 4 { "z" } else { "a" } to r; '
+                        'reveal x >= 6 to r; reveal x to r when x != 2;')
+        self.new_session(rules)
+        self.assertIn("widths before=1 step=9 proposed=9", self.propose(src, measure=True))
+        self.assertIn("9 distinct transcripts", self.invoke(
+            rules.replace("budget 4", "budget 3"), src, 1))
+        # Two tied prefixes can describe different sets of possible outputs.
+        # A four-bit observer can learn 16 classes per group, 32 in total.
+        rules = prefix + "assume x >= 0 && x < 16; observer r budget 4; knows r group; allow r x;"
+        self.invoke(rules, prefix + "reveal group to r; reveal x to r;")
+
+    def test_unrestricted_text_keeps_pairwise_distinctness(self):
+        rules = "input t: Text; observer r budget 1; allow r t;"
+        src = 'input t: Text; reveal t == "a" to r; reveal t to r;'
+        self.assertIn("3 distinct transcripts", self.invoke(rules, src, 1))
+        self.invoke(rules + ' assume t == "a" || t == "b";', src)
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_measure_reuses_split_witness_and_structural_limit(self):
+        self.new_session("input x: Bool; observer r budget 1; allow r x;")
+        counter = self.state.parent / "starts"
+        wrapper = self.state.parent / "count-z3"
+        wrapper.write_text('#!/bin/sh\necho start >> "$COUNTER"\nexec "$SOLVER" "$@"\n')
+        wrapper.chmod(0o700)
+        env = dict(os.environ, RASPEL_Z3=str(wrapper), COUNTER=str(counter),
+                   SOLVER=shutil.which(os.environ.get("RASPEL_Z3", "z3")))
+        result = self.propose("input x: Bool; reveal x to r;", measure=True, env=env)
+        self.assertIn("widths before=1 step=2 proposed=2", result)
+        # Exactly one refinement batch and one admission batch.
+        self.assertEqual(counter.read_text().splitlines(), ["start", "start"])
+
+    def test_measure_capped_product_and_unchanged_step(self):
+        self.new_session("input x: Int; input b: Bool; observer r budget 65; "
+                         "allow r x; allow r b;")
+        result = self.propose("input x: Int; reveal x to r;", measure=True)
+        self.assertIn("widths before=1 step=17+ proposed=17+", result)
+        result = self.propose("input b: Bool; reveal b to r;", measure=True)
+        self.assertIn("widths before=17+ step=2 proposed=17+", result)
+        result = self.propose("input b: Bool; reveal !b to r;", measure=True)
+        self.assertIn("widths before=17+ step=1 proposed=17+", result)
+
+    def test_pre_admission_measure_counts_unauthorized_presence(self):
+        self.new_session("input g: Bool; observer r budget 0;")
+        # Using the empty permission as an upper bound here would erase
+        # the difference between a zero payload and no message at all.
+        result = self.propose("input g: Bool; reveal 0 to r when g;", 1, measure=True)
+        self.assertIn("widths before=1 step=2 proposed=2", result)
+        self.assertIn("DENY r | authority", result)
 
     def test_session_repeat_and_lifetime_width(self):
         self.new_session((ROOT / "examples/symbolic/eligibility.rpl").read_text(), math=True)
@@ -352,6 +686,26 @@ class Symbolic(unittest.TestCase):
         self.invoke(p, start + "request true by b when flag;")
         self.invoke(p, start + "reveal true to a when flag;")
         self.invoke(p, start + "stop when true; " + question)
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_strategy_batch_uses_only_the_strict_prefix_at_each_request(self):
+        prefix = "input x: Bool; input y: Bool; input z: Bool; "
+        rules = prefix + "observer a budget 2; knows a x; allow a y; allow a z;"
+        start = prefix + "request y by a when x;\nrequest true by a when x && y;\n"
+        last = "request z by a when z;\n"
+        # The first answer is absent when x is false. Even when the first
+        # two requests pass, the third cannot rely on its own or later data.
+        denied = self.invoke(rules, start + last + "reveal z to a;", 1)
+        self.assertIn("strategy at line 3", denied)
+        self.assertIn("case1_z", denied)
+        masked = self.invoke(rules, start + "request true by a when y;", 1)
+        self.assertIn("strategy at line 3", masked)
+        capture, env = self.capture_last_query()
+        proof = self.invoke(rules, start + "reveal false to a when z; " + last, env=env)
+        self.assertIn("PASS a", proof)
+        script = capture.read_text()
+        self.assertEqual(script.count("(check-sat)"), 4)
+        self.assertEqual(script.count("(pop 1)"), 3)
 
     def test_session_adaptive_prefix_survives_restart_and_compaction(self):
         demo = ROOT / "examples/adaptive"
@@ -496,7 +850,7 @@ class Symbolic(unittest.TestCase):
         source = "input balance: Int; reveal balance >= 20 to merchant via pay;"
         self.assertIn("DENY pay | preserve", self.invoke(policy, source, 1))
 
-    def native_artifact(self, policy, source, name, mode="object", rewrite=True, status=0):
+    def native_artifact(self, policy, source, name, mode="object", rewrite=True, status=0, env=None):
         path = self.root / name
         rules = self.root / "native.rpl"
         code = self.root / "native.ras"
@@ -504,7 +858,7 @@ class Symbolic(unittest.TestCase):
         code.write_text(source)
         flags = [] if rewrite else ["--no-rewrite"]
         result = subprocess.run([self.compiler, mode, *flags, rules, code, "-o", path],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=30, env=env)
         self.assertEqual(result.returncode, status, (result.stdout, result.stderr))
         if status:
             self.assertFalse(path.exists())
@@ -522,23 +876,53 @@ class Symbolic(unittest.TestCase):
         fn.argtypes = [ptr, c.c_uint64, ptr, c.c_uint64]
         fn.restype = c.c_int32
 
-        def execute(inputs, slots, code=0, arity=None, capacity=None, no_out=False, alias=False):
+        def execute(inputs, slots, code=0, arity=None, capacity=None, no_out=False,
+                    alias=False, offset=0):
             n = len(inputs) if inputs is not None else 0
             fields = None if inputs is None else (c.c_int64 * n)(*inputs)
             words = slots * 2
-            values = (c.c_int64 * words)(*([-77] * words))
+            # Keep a sentinel on both sides. The output need only be
+            # aligned for i64, including when a slot uses a vector store.
+            buffer = (c.c_int64 * (words + 2))(*([-77] * (words + 2)))
+            values = (c.c_int64 * words).from_buffer(buffer, c.sizeof(c.c_int64))
             if alias:
-                self.assertLessEqual(n, words)
-                values[:n] = inputs
-                fields = values
+                self.assertLessEqual(n + offset, words)
+                values[offset:offset+n] = inputs
+                fields = c.cast(c.byref(values, offset * c.sizeof(c.c_int64)), ptr)
             before = list(values)
             rc = fn(fields, n if arity is None else arity, None if no_out else values,
                     words if capacity is None else capacity)
             self.assertEqual(rc, code)
+            self.assertEqual((buffer[0], buffer[-1]), (-77, -77))
             if code:
                 self.assertEqual(list(values), before)
             return list(values)
         return execute, log
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_native_rewrite_solver_slices_guarded_and_joint_queries(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + "assume x >= 12; observer r budget 2; allow r x >= 41; allow r y > 50;"
+        src = prefix + "let unused = x > 999; reveal !(x <= 40) to r when y > 50;"
+        self.native_artifact(rules, src, "guard.ll", mode="llvm", env=env)
+        script = capture.read_text()
+        self.assertIn("(distinct ", script)
+        # Domain, original comparison, policy-only candidate and guard.
+        for value in (12, 40, 41, 50):
+            self.assertIn(f" {value})", script)
+        self.assertNotIn(" 999)", script)
+        example = ROOT / "examples/native"
+        rules = (example / "bands.rpl").read_text()
+        src = (example / "bands.ras").read_text() + "let unused = pivot > 999;"
+        # Vary the order of the last disjunction to keep this exercise
+        # on the ordinary joint path, including its dependency slice.
+        src = src.replace("pivot >= 16 || reading >= 16", "reading >= 16 || pivot >= 16")
+        _, summary = self.native_artifact(rules, src, "joint.ll", mode="llvm", env=env)
+        self.assertIn("queries=1 rewrites=16", summary)
+        script = capture.read_text()
+        self.assertEqual(script.count("(distinct "), 16)
+        self.assertNotIn(" 999)", script)
 
     def test_native_policy_predicate_substitution_and_slicing(self):
         example = ROOT / "examples/native"
@@ -572,6 +956,70 @@ class Symbolic(unittest.TestCase):
                 for pivot in [-(1 << 63), 5, (1 << 63) - 1]:
                     self.assertEqual(f([bid, reserve, pivot], 64), [1, bid >= reserve] * 64)
             f([-1, 1, 0], 64, code=2)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_recomputed_decisions_share_search_beyond_query_cap(self):
+        rules = (ROOT / "examples/native/clearance.rpl").read_text()
+        prefix = "input bid: Int; input reserve: Int; input pivot: Int; "
+        decision = ("if bid >= pivot { pivot >= reserve || bid >= reserve } "
+                    "else { pivot >= reserve && bid >= reserve }")
+        src = prefix + f"reveal {decision} to auction; " * 128
+        path, summary = self.native_artifact(rules, src, "copies.ll", mode="llvm")
+        self.assertIn("live_after=8 queries=3 rewrites=128", summary)
+        self.assertNotIn("%r2 = load", path.read_text())
+        self.assertEqual(path.read_text().count("store <2 x i64>"), 128)
+        self.assertNotIn("store i64", path.read_text())
+        f, _ = self.kernel(rules, src, "copies")
+        for bid, reserve in [(0, 1), (1, 1), (9, 2)]:
+            self.assertEqual(f([bid, reserve, -1], 128), [1, bid >= reserve] * 128)
+        # A costlier equivalent candidate must restore each distinct ID.
+        rules = "input x: Bool; observer r budget 1; allow r !!!!!x;"
+        src = "input x: Bool; reveal !x to r; reveal !x to r;"
+        _, summary = self.native_artifact(rules, src, "rollback.ll", mode="llvm")
+        self.assertIn("live_before=3 live_after=3 queries=3 rewrites=0", summary)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_packed_stores_respect_run_boundaries_masks_and_overlap(self):
+        prefix = "input x: Bool; input y: Bool; input spare: Bool; "
+        rules = prefix + "observer r budget 2; allow r x; allow r y;"
+        src = (prefix + "reveal y to r when x; " * 48 + "reveal y to r; " +
+               "reveal y to r when !x; " * 49 + "reveal !y to r when x; " * 47)
+        for opt in (True, False):
+            path, _ = self.native_artifact(rules, src, f"runs{opt}.ll", mode="llvm", rewrite=opt)
+            text = path.read_text()
+            self.assertEqual(text.count("store <2 x i64>"), 48 + 49)
+            self.assertEqual(text.count("store i64"), 2 * (1 + 47))
+            f, _ = self.kernel(rules, src, f"runs{opt}", opt)
+            for x in (0, 1):
+                for y in (0, 1):
+                    expected = ([x, x*y] * 48 + [1, y] + [1-x, (1-x)*y] * 49 +
+                                [x, x*(1-y)] * 47)
+                    self.assertEqual(f([x, y, 0], 145, alias=True, offset=1), expected)
+            f([1, 0, 2], 145, code=2, alias=True, offset=1)
+            f([1, 0, 0], 145, code=2, capacity=289)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_store_loops_preserve_exact_tails_and_later_inputs(self):
+        prefix = "input x: Int; input y: Int; input b: Bool; "
+        rules = prefix + "assume x >= 0; observer r budget 129; allow r x; allow r y; allow r b;"
+        src = (prefix + "reveal x to r when b; " * 512 + "reveal y to r when !b; " * 527 +
+               "reveal x == y to r; " + "reveal y to r; " * 513 + "reveal b to r; " * 511)
+        count = 512 + 527 + 1 + 513 + 511
+        for opt in (True, False):
+            path, _ = self.native_artifact(rules, src, f"blocks{opt}.ll", mode="llvm", rewrite=opt)
+            text = path.read_text()
+            self.assertEqual(text.count("phi i64"), 3)
+            # Three 16-slot loop bodies, tails of 0, 15 and 1, one shorter run.
+            self.assertEqual(text.count("store <2 x i64>"), 3*16 + 15 + 1 + 511)
+            f, _ = self.kernel(rules, src, f"blocks{opt}", opt)
+            for x, y in [(0, -2**63), (2**63-1, 2**63-1), (7, 4)]:
+                for b in (0, 1):
+                    expected = ([b, x*b] * 512 + [1-b, y*(1-b)] * 527 +
+                                [1, x == y] + [1, y] * 513 + [1, b] * 511)
+                    self.assertEqual(f([x, y, b], count, alias=True, offset=3), expected)
+            f([-1, 8, 1], count, code=2, alias=True)
+            f([0, 8, 2], count, code=2, alias=True)
+            f([0, 8, 1], count, code=2, capacity=2*count-1)
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_shared_presence_preserves_distinct_payloads(self):
@@ -694,6 +1142,210 @@ class Symbolic(unittest.TestCase):
         self.assertLess(text.index("store i64"), text.index("add i64 0, 5"))
         self.assertEqual(text.count("add i64 0, 5"), 1)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_exact_sharing_schedules_guards_and_domain_before_first_use(self):
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + ("assume x >= 0; assume x >= 0; observer r budget 2; "
+                          "allow r x; allow r y;")
+        src = prefix + ("let later = x < y; reveal x >= 0 to r; "
+                        "reveal x < y to r; reveal later to r; "
+                        "reveal y < x to r when x < y; reveal y < x to r;")
+        ir, _ = self.native_artifact(rules, src, "common.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertEqual(text.count("icmp sge i64"), 1)
+        self.assertEqual(text.count("icmp slt i64"), 2)
+        self.assertEqual(text.count("store i64"), 10)
+        self.assertLess(text.index("icmp sge i64"), text.index("br i1 %domain"))
+        self.assertLess(text.index("store i64"), text.index("icmp slt i64"))
+        for opt in (True, False):
+            f, _ = self.kernel(rules, src, "common" + str(opt), opt)
+            for x, y in [(1, 3), (3, 1), (1, 1)]:
+                a, b = x < y, y < x
+                self.assertEqual(f([x, y], 5, alias=True), [1, 1, 1, a, 1, a, a, 0, 1, b])
+            f([-1, 8], 5, code=2, alias=True)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_threshold_loops_reuse_values_and_preserve_boundaries(self):
+        prefix = "input x: Int; input y: Int; input b: Bool; "
+        policy = prefix + ("assume x <= y; observer r budget 129; "
+                           "allow r x; allow r y; allow r b;")
+        top = (1 << 63) - 1
+        src = prefix + "let v = if b { x } else { y }; reveal b to r; "
+        src += "".join(f"reveal v >= {i} to r; " for i in range(65))
+        # Reuse a comparison from the loop as a guard and repeat an
+        # identical slot enough times to require the separate store loop.
+        src += "reveal x to r when v >= 13; " + "reveal b to r; " * 512
+        src += "".join(f"reveal y < {i} to r; " for i in range(top - 63, top + 1))
+        src += "reveal !(v >= 13) to r; reveal y < 9223372036854775807 to r;"
+        for opt in (False, True):
+            ir, _ = self.native_artifact(policy, src, f"sweep{opt}.ll", mode="llvm", rewrite=opt)
+            text = ir.read_text()
+            self.assertEqual(text.count("!llvm.loop !"), 2)
+            self.assertIn("fill67:", text)
+            kernel, _ = self.kernel(policy, src, f"sweep{opt}", opt)
+            for x, y in [(-(1 << 63), 0), (0, 12), (13, 64), (63, top - 63),
+                         (64, top - 1), (top, top)]:
+                for b in (0, 1):
+                    v = x if b else y
+                    expected = [1, b] + [w for i in range(65) for w in (1, v >= i)]
+                    expected += [v >= 13, x if v >= 13 else 0] + [1, b] * 512
+                    expected += [w for i in range(top - 63, top + 1) for w in (1, y < i)]
+                    expected += [1, v < 13, 1, y < top]
+                    self.assertEqual(kernel([x, y, b], 645, alias=True, offset=3), expected)
+            kernel([3, 2, 0], 645, code=2, alias=True)
+            kernel([1, 2, 2], 645, code=2)
+            kernel([1, 2, 1], 645, code=2, capacity=1289)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_identical_store_run_stops_before_a_threshold_loop(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 64; allow r x;"
+        # The last repeated slot has the same typed value as the first
+        # comparison. Its store must not consume part of the following loop.
+        src = prefix + "reveal x > 1 to r; " * 48
+        src += "".join(f"reveal x > {i} to r; " for i in range(1, 65))
+        src += "".join(f"reveal x <= {i} to r; " for i in range(1, 97))
+        f, _ = self.kernel(rules, src, "adjacent", rewrite=False)
+        for x in (0, 1, 2, 32, 33, 64, 96, 97):
+            expected = [1, x > 1] * 48
+            expected += [v for i in range(1, 65) for v in (1, x > i)]
+            expected += [v for i in range(1, 97) for v in (1, x <= i)]
+            self.assertEqual(f([x], 208, alias=True), expected)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_mirrored_thresholds_preserve_strictness_ties_and_limits(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 64; allow r x;"
+        top = (1 << 63) - 1
+        cuts = range(top - 64, top + 1)
+        pairs = [(">", "<"), (">=", "<="), ("<", ">"), ("<=", ">=")]
+        parts = []
+        for op, reverse in pairs:
+            for k in cuts:
+                test = f"x {op} {k}" if k % 2 else f"{k} {reverse} x"
+                parts.append(f"reveal {test} to r; ")
+        src = prefix + "".join(parts)
+        ir, _ = self.native_artifact(rules, src, "mirrors.ll", mode="llvm", rewrite=False)
+        self.assertEqual(ir.read_text().count("!llvm.loop !"), 4)
+        f, _ = self.kernel(rules, src, "mirrors", rewrite=False)
+        for x in (-(1 << 63), 0, top - 65, top - 64, top - 32, top - 1, top):
+            answers = [v for op in (int.__gt__, int.__ge__, int.__lt__, int.__le__)
+                       for k in cuts for v in (1, op(x, k))]
+            self.assertEqual(f([x], 260, alias=True), answers)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_mirrored_permissions_and_choices_share_one_proof_across_search_limit(self):
+        prefix = "input x: Int; input p: Int; "
+        rules = prefix + "observer r budget 9; "
+        src = prefix
+        for k in range(1, 258):
+            fact = f"x >= {k}" if k % 2 else f"{k} <= x"
+            a = f"{k} <= x" if k % 2 else f"x >= {k}"
+            rules += f"allow r {fact}; "
+            src += f"reveal if x >= p {{ p >= {k} || {a} }} else {{ x >= {k} && {k} <= p }} to r; "
+        f, log = self.kernel(rules, src, "mirrored-permissions")
+        self.assertIn("queries=1 rewrites=257", log)
+        for x in (-1, 0, 1, 63, 64, 255, 256, 257, 1 << 62):
+            for pivot in (0, x, 300):
+                expected = [w for k in range(1, 258) for w in (1, x >= k)]
+                self.assertEqual(f([x, pivot], 257, alias=True), expected)
+        # The last permission can distinguish x=256 from x=257. Earlier
+        # permissions already contain the cut at 256, so moving the last
+        # cut down one must invalidate authority.
+        changed = rules.replace("allow r x >= 257;", "allow r 256 <= x;")
+        self.assertIn("DENY r | authority", self.invoke(changed, src, 1))
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_threshold_loops_descend_without_crossing_a_turn_or_mask(self):
+        prefix = "input x: Int; input y: Int; "
+        policy = prefix + "observer r budget 128; allow r x; allow r y;"
+        top = (1 << 63) - 1
+        # The first three cuts turn around at 64. The descending loop
+        # starts there, leaves a scalar tail at 0 and reuses a flag later.
+        a = [62, 63] + list(range(64, -1, -1))
+        b = list(range(top, top - 96, -1))
+        source = prefix + "".join(f"reveal {k} < x to r; " for k in a)
+        source += "reveal y to r when x > 33; "
+        source += "".join(f"reveal y <= {k} to r; " for k in b)
+        ir, _ = self.native_artifact(policy, source, "descending.ll", mode="llvm", rewrite=False)
+        self.assertEqual(ir.read_text().count("!llvm.loop !"), 2)
+        self.assertIn("bands2:", ir.read_text())
+        f, _ = self.kernel(policy, source, "descending", rewrite=False)
+        for x in (-(1 << 63), 0, 1, 31, 33, 34, 63, 64, 65, top):
+            for y in (0, top - 96, top - 64, top - 1, top):
+                words = [w for k in a for w in (1, x > k)]
+                words += [x > 33, y if x > 33 else 0]
+                words += [w for k in b for w in (1, y <= k)]
+                self.assertEqual(f([x, y], len(a) + len(b) + 1, alias=True), words)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_strided_native_runs_keep_gaps_tails_and_signed_boundaries(self):
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + "observer r budget 128; allow r x; allow r y;"
+        top = (1 << 63) - 1
+        # Step changes from three to five at 6. The final rising cut is
+        # scalar. The descending block starts at MAX and ends near zero.
+        rising = [0, 3] + [6 + 5 * i for i in range(65)]
+        falling = [top - (top // 64) * i for i in range(65)]
+        src = prefix + "".join(f"reveal {k} <= x to r; " for k in rising)
+        src += "reveal y to r when x >= 166; "
+        src += "".join(f"reveal y < {k} to r; " for k in falling)
+        ir, _ = self.native_artifact(rules, src, "strides.ll", mode="llvm", rewrite=False)
+        self.assertEqual(ir.read_text().count("!llvm.loop !"), 2)
+        self.assertIn("bands2:", ir.read_text())
+        for optimized in (False, True):
+            f, _ = self.kernel(rules, src, f"strides{optimized}", rewrite=optimized)
+            for i in range(65):
+                for delta in (-1, 0, 1):
+                    x = rising[2 + i] + delta
+                    y = min(top, falling[i] + delta)
+                    words = [w for k in rising for w in (1, x >= k)]
+                    words += [x >= 166, y if x >= 166 else 0]
+                    words += [w for k in falling for w in (1, y < k)]
+                    self.assertEqual(f([x, y], 133, alias=True), words)
+
+    def test_threshold_run_does_not_infer_a_missing_cut(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 7; allow r x;"
+        # A single off-grid value splits the sequence into two short
+        # fragments. The symbolic policy must also keep gaps intact.
+        cuts = list(range(0, 480, 5))
+        cuts[47] += 1
+        src = prefix + "".join(f"reveal x >= {k} to r; " for k in cuts)
+        ir, _ = self.native_artifact(rules, src, "off-grid.ll", mode="llvm", rewrite=False)
+        self.assertNotIn("!llvm.loop", ir.read_text())
+        gap = rules + " assume x >= 235 && x < 240; preserve r x >= 236;"
+        self.assertIn("DENY r | preserve", self.invoke(gap, src, 1))
+        self.invoke(gap, src.replace("x >= 236", "x >= 235"))
+
+    def test_native_threshold_loops_stop_at_changes_in_semantics(self):
+        prefix = "input x: Int; input y: Int; input b: Bool; "
+        rules = prefix + "observer r budget 129; allow r x; allow r y; allow r b;"
+        parts = [f"reveal x > {i} to r; " for i in range(64)]
+        for n, middle in enumerate(("x > 33 to r", "x >= 32 to r", "y > 32 to r",
+                                    "x > 32 to r when b", "x > y to r")):
+            src = prefix + "".join(parts[:32] + [f"reveal {middle}; "] + parts[33:])
+            ir, _ = self.native_artifact(rules, src, f"break{n}.ll", mode="llvm", rewrite=False)
+            self.assertNotIn("!llvm.loop", ir.read_text())
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_ordered_choice_checks_bound_strictness_direction_and_both_arms(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input y: Int; input k: Int; input z: Int; "
+        policy = prefix + "observer r budget 1; allow r x >= k;"
+        expr = "if x >= y { k <= y || x >= k } else { x >= k && k <= y }"
+        for math in (False, True):
+            self.invoke(policy, prefix + f"reveal {expr} to r;", env=env, math=math)
+            self.assertIn("(assert false)", capture.read_text())
+            bad = [expr.replace("k <= y", "k < y").replace("x >= y", "x > y"),
+                   expr.replace("k <= y", "z <= y"),
+                   expr.replace("x >= y", "x <= y"),
+                   expr.replace("&& k <= y", "&& k <= z"),
+                   expr.replace("x >= y", "x >= z")]
+            for other in bad:
+                result = self.invoke(policy, prefix + f"reveal {other} to r;", 1, math=math)
+                self.assertIn("DENY r | authority", result)
+
     def test_native_search_reaches_late_thresholds_in_either_policy_order(self):
         example = ROOT / "examples/native"
         policy = (example / "bands.rpl").read_text()
@@ -706,6 +1358,124 @@ class Symbolic(unittest.TestCase):
             text = ir.read_text()
             self.assertNotIn("%r1 = load", text)
             self.assertEqual(text.count("store i64"), 32)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_search_prioritizes_matching_facts_before_truncating(self):
+        prefix = "input x: Int; input pivot: Int; "
+        rules = prefix + "observer r budget 6; "
+        facts = [f"allow r x >= {i}; " for i in range(1, 33)]
+        src = prefix + "".join(
+            f"reveal if x >= pivot {{ pivot >= {i} || x >= {i} }} "
+            f"else {{ pivot >= {i} && x >= {i} }} to r; " for i in range(1, 33))
+        for index, order in enumerate((facts, reversed(facts))):
+            policy = rules + "".join(order)
+            ir, log = self.native_artifact(policy, src, f"wide{index}.ll", mode="llvm")
+            self.assertIn("queries=1 rewrites=32", log)
+            self.assertNotIn("%r1 = load", ir.read_text())
+            f, _ = self.kernel(policy, src, f"wide{index}")
+            for x in range(34):
+                expected = [v for i in range(1, 33) for v in (1, x >= i)]
+                for pivot in (0, x, 34):
+                    self.assertEqual(f([x, pivot], 32, alias=True), expected)
+
+        # A late local permission is still only a candidate. These answers
+        # have opposite polarity, even though they partition inputs alike.
+        reverse = prefix + "reveal !(x >= 32) to r;"
+        f, log = self.kernel(rules + "".join(facts), reverse, "late-opposite")
+        self.assertIn("rewrites=0", log)
+        for x in (31, 32):
+            self.assertEqual(f([x, 0], 1), [1, x < 32])
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_joint_proof_generalizes_only_matching_unconditional_choices(self):
+        prefix = "input x: Int; input p: Int; "
+        policy = prefix + "observer r budget 7; " + "".join(
+            f"allow r x >= {k}; " for k in range(65))
+        choices = prefix + "".join(
+            f"reveal if x >= p {{ p >= {k} || x >= {k} }} "
+            f"else {{ p >= {k} && x >= {k} }} to r; " for k in range(65))
+        capture, env = self.capture_last_query()
+        _, log = self.native_artifact(policy, choices, "abstract.ll", mode="llvm", env=env)
+        self.assertIn("queries=1 rewrites=65", log)
+        query = capture.read_text()
+        self.assertEqual(query.count("(declare-const k"), 3)
+        self.assertEqual(query.count("(distinct "), 1)
+        # With x >= p assumed, only the first arm can be reached. Dropping
+        # this assumption would lose a valid joint rewrite beyond slot 63.
+        restricted = policy + " assume x >= p;"
+        routed = prefix + "".join(
+            f"reveal if x >= p {{ x >= {k} }} else {{ p >= {k} }} to r; " for k in range(65))
+        _, log = self.native_artifact(restricted, routed, "domain.ll", mode="llvm", env=env)
+        self.assertIn("queries=1 rewrites=65", log)
+        self.assertEqual(capture.read_text().count("(distinct "), 65)
+
+        # A structural match is insufficient when the independent query
+        # returns unknown. Only the individual fallback may rewrite slots.
+        wrapper = self.root / "unknown-template"
+        wrapper.write_text('#!/bin/sh\ncat > "$CAPTURE"\n'
+                           'if grep -q "(declare-const k0 Int)" "$CAPTURE"; then\n'
+                           '  echo unknown\nelse\n  exec "$SOLVER" "$@" < "$CAPTURE"\nfi\n')
+        wrapper.chmod(0o700)
+        env["RASPEL_Z3"] = str(wrapper)
+        _, log = self.native_artifact(policy, choices, "unknown-template.ll", mode="llvm", env=env)
+        self.assertIn("queries=64 rewrites=63", log)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_joint_proof_can_exceed_the_individual_search_limit(self):
+        prefix = "input x: Int; input pivot: Int; "
+        policy = prefix + "observer r budget 7; " + "".join(
+            f"allow r x >= {i}; " for i in range(1, 66))
+        parts = [f"reveal if x >= pivot {{ pivot >= {i} || x >= {i} }} "
+                 f"else {{ pivot >= {i} && x >= {i} }} to r; " for i in range(1, 66)]
+        src = prefix + "".join(parts)
+        ir, log = self.native_artifact(policy, src, "joint65.ll", mode="llvm")
+        self.assertIn("queries=1 rewrites=65", log)
+        self.assertNotIn("%r1 = load", ir.read_text())
+        # An unrelated non-select after the tuple need not block the proof.
+        _, log = self.native_artifact(policy, src + "reveal !(x >= 65) to r;",
+                                      "joint66.ll", mode="llvm")
+        self.assertIn("queries=1 rewrites=65", log)
+
+        # A bad final equality invalidates the whole speculation. Only 63
+        # individual proofs remain, and the last result must retain polarity.
+        mixed = prefix + "".join(parts[:-1]) + (
+            "reveal if x >= pivot { !(x >= 65) } else { !(x >= 65) } to r;")
+        f, log = self.kernel(policy, mixed, "joint-fallback")
+        self.assertIn("queries=64 rewrites=63", log)
+        for x in range(67):
+            expected = [v for i in range(1, 65) for v in (1, x >= i)]
+            for pivot in (-1, 70):
+                self.assertEqual(f([x, pivot], 65), expected + [1, x < 65])
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_universal_rewrite_covers_only_matching_late_slots(self):
+        prefix = "input x: Int; input p: Int; "
+        rules = prefix + "observer r budget 9; " + "".join(
+            f"allow r x >= {i}; " for i in range(1, 261))
+
+        def choice(i):
+            return (f"reveal if x >= p {{ p >= {i} || x >= {i} }} "
+                    f"else {{ p >= {i} && x >= {i} }} to r; ")
+
+        start = prefix + "".join(choice(i) for i in range(1, 257))
+        # A different truth value, followed by an equivalent but
+        # structurally different choice, then two uses of a matching root.
+        tail = ("reveal if x >= p { !(x >= 257) } else { !(x >= 257) } to r; "
+                + choice(258).replace("p >= 258 || x >= 258", "x >= 258 || p >= 258")
+                + choice(259) * 2)
+        f, log = self.kernel(rules, start + tail, "late-choice")
+        self.assertIn("queries=1 rewrites=258", log)
+        for x in (-(1 << 63), 0, 1, 127, 255, 256, 257, 258, 259, (1 << 63) - 1):
+            answers = [x >= i for i in range(1, 257)] + [x < 257, x >= 258, x >= 259, x >= 259]
+            for pivot in (0, x, 300):
+                self.assertEqual(f([x, pivot], 260, alias=True),
+                                 [word for answer in answers for word in (1, answer)])
+
+        # One change in the initial tuple forces the concrete joint path.
+        # Its proof cannot be reused on any additional slot.
+        concrete = start.replace("p >= 256 || x >= 256", "x >= 256 || p >= 256")
+        _, log = self.native_artifact(rules, concrete + choice(259), "concrete.ll", mode="llvm")
+        self.assertIn("queries=1 rewrites=256", log)
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_search_never_substitutes_an_opposite_predicate(self):
@@ -786,6 +1556,72 @@ class Symbolic(unittest.TestCase):
         raw = prefix + "reveal if x < 0 { 0 } else { x } to r;"
         self.assertIn("INCONCLUSIVE", self.invoke(rules, raw, 2, math=True))
         self.assertIn("DENY r | authority", self.invoke(prefix + "observer r budget 5;", src, 1))
+
+    def test_point_comparisons_share_width_across_polarities(self):
+        for ty in ("Text", "Int"):
+            prefix = f"input x: {ty}; "
+            rules = prefix + "observer r budget 5; allow r x;"
+            src = prefix
+            for i in range(31):
+                literal = str(i) if ty == "Int" else f'"id{i}"'
+                src += f"reveal x == {literal} to r; reveal {literal} != x to r; "
+            result = self.invoke(rules, src, math=True)
+            self.assertIn("releases=62 | static bound <= 5 bits", result)
+            extra = "31" if ty == "Int" else '"id31"'
+            self.assertIn("INCONCLUSIVE", self.invoke(
+                rules, src + f"reveal x == {extra} to r;", 2, math=True))
+            self.assertIn("DENY r | budget", self.invoke(
+                rules.replace("budget 5", "budget 1"),
+                prefix + f"reveal x == {literal} to r; reveal x != {extra} to r;", 1))
+
+    def test_normalized_integer_cuts_preserve_label_and_boundary_semantics(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 1; allow r x;"
+        comparisons = ("x >= 4", "4 <= x", "x < 4", "4 > x",
+                       "x > 3", "3 < x", "x <= 3", "3 >= x")
+        src = prefix + "".join(f"reveal {expr} to r; " for expr in comparisons)
+        self.assertIn("static bound <= 1 bits", self.invoke(rules, src))
+        out = self.root / "opposite-cuts"
+        self.invoke(rules, src, output=out)
+        for x in (3, 4):
+            expected = [x >= 4, x >= 4, x < 4, x < 4, x > 3, x > 3, x <= 3, x <= 3]
+            actual = subprocess.check_output([out], input=f"{x}\n", text=True)
+            self.assertEqual(actual, "".join(f"r\t{str(v).lower()}\n" for v in expected))
+        # An equality test inside a cut can still split a class.
+        self.assertIn("DENY r | budget", self.invoke(rules, src + "reveal x == 4 to r;", 1))
+        limit = prefix + ("reveal x > 9223372036854775807 to r; "
+                          "reveal x >= 9223372036854775807 to r;")
+        self.invoke(rules, limit)
+        self.assertIn("DENY r | budget", self.invoke(rules, limit, 1, math=True))
+
+    def test_integer_points_do_not_split_exhausted_intervals(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 5; allow r x;"
+        cuts = "".join(f"reveal x >= {i} to r; " for i in range(31))
+        points = "".join(f"reveal {i} != x to r; " for i in range(30))
+        source = prefix + cuts + points
+        for math in (False, True):
+            self.assertIn("releases=61 | static bound <= 5 bits",
+                          self.invoke(rules, source, math=math))
+            self.assertIn("17 distinct transcripts", self.invoke(
+                rules.replace("budget 5", "budget 4"), source, 1, math=math))
+            # The last band still has room for a new pattern.
+            self.assertIn("INCONCLUSIVE", self.invoke(
+                rules, source + "reveal x == 30 to r;", 2, math=math))
+
+        # In signed mode the final band at MAX contains a single integer.
+        limit = 2 ** 63 - 1
+        source = prefix + f"reveal x >= {limit} to r; reveal x == {limit} to r;"
+        rules = rules.replace("budget 5", "budget 1")
+        self.assertIn("static bound <= 1 bits", self.invoke(rules, source))
+        self.assertIn("3 distinct transcripts", self.invoke(rules, source, 1, math=True))
+
+    def test_boolean_literal_tests_share_two_patterns(self):
+        prefix = "input x: Bool; "
+        rules = prefix + "observer r budget 1; allow r x;"
+        source = prefix + "reveal x == true to r; reveal x == false to r;"
+        self.assertIn("static bound <= 1 bits", self.invoke(rules, source))
+        self.assertIn("DENY r | budget", self.invoke(rules.replace("budget 1", "budget 0"), source, 1))
 
     def test_threshold_width_respects_sources_and_literal_cut_points(self):
         example = ROOT / "examples/native"

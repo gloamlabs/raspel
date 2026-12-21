@@ -13,7 +13,9 @@ pub(crate) mod worker {
     }
 }
 
+mod order;
 use super::{Backend, Program, Result, Ty, Value};
+use order::Order;
 use std::collections::BTreeMap;
 use wasm_encoder::{
     CodeSection, ExportKind, ExportSection, Function, FunctionSection, Instruction as I, Module,
@@ -27,24 +29,28 @@ const MAX_INPUTS: usize = 128;
 const MAX_SLOTS: usize = 64;
 const MAX_BYTES: usize = 128 * 1024;
 const FUEL: u64 = 100_000;
+const ORDER_THRESHOLD: usize = 8 * 1024;
 const EXPORT: &str = "evaluate";
 
 // Text has only equality and selection. Assign IDs to live literals first,
 // then live inputs. No text bytes, addresses or host handles cross the ABI.
 #[derive(Default)]
-struct Atoms<'a>(BTreeMap<&'a str, i64>);
+struct Atoms<'a> {
+    text: BTreeMap<&'a str, i64>,
+    order: Option<Order>,
+}
 
 impl<'a> Atoms<'a> {
     fn intern(&mut self, text: &'a str) -> i64 {
-        let id = self.0.len() as i64;
-        *self.0.entry(text).or_insert(id)
+        let id = self.text.len() as i64;
+        *self.text.entry(text).or_insert(id)
     }
     fn encode(&self, value: Value<'_>) -> Result<i64> {
         match value {
-            Value::Int(n) => Ok(n),
+            Value::Int(n) => self.order.as_ref().map_or(Ok(n), |order| order.encode(n)),
             Value::Bool(b) => Ok(i64::from(b)),
             Value::Text(text) => self
-                .0
+                .text
                 .get(text)
                 .copied()
                 .ok_or_else(|| "unknown Wasm text atom".into()),
@@ -58,33 +64,66 @@ struct Plan<'a> {
     atoms: Atoms<'a>,
 }
 
+fn count_uses(program: &Program, number: impl Fn(usize) -> usize) -> Vec<usize> {
+    let mut uses = vec![0usize; program.code.len()];
+    for slot in &program.releases {
+        uses[number(slot.reg)] += 1;
+        if let Some(tag) = slot.enabled {
+            uses[number(tag)] += 1;
+        }
+    }
+    for (id, inst) in program.code.iter().enumerate().rev() {
+        if uses[id] != 0 {
+            for &dep in &inst.args {
+                uses[number(dep)] += 1;
+            }
+        }
+    }
+    uses
+}
+
 fn lower(program: &Program) -> Result<Plan<'_>> {
     if program.releases.len() > MAX_SLOTS {
         return Err("Wasm release limit exceeded".into());
     }
     // Slice the graph from observed slots, excluding unrelated policy facts,
     // inputs and unused bindings. All edges refer to earlier registers.
-    let mut uses = vec![0usize; program.code.len()];
-    for slot in &program.releases {
-        uses[slot.reg] += 1;
-        if let Some(tag) = slot.enabled {
-            uses[tag] += 1;
-        }
+    let original = count_uses(program, |r| r);
+    if original.iter().filter(|&&n| n != 0).count() > MAX_REGS {
+        return Err("Wasm register limit exceeded".into());
     }
-    for (id, inst) in program.code.iter().enumerate().rev() {
-        if uses[id] != 0 {
-            for &dep in &inst.args {
-                uses[dep] += 1;
+    // Enforce the original register limit first. Recount only edges
+    // from representative definitions, but keep every output position.
+    let numbers = program.value_numbers(|id| original[id] != 0);
+    drop(original);
+    let uses = count_uses(program, |r| numbers[r]);
+    let plain = module(program, &numbers, &uses, None)?;
+    // Large immediates can dominate the fuel for lazy translation.
+    // Compare actual module sizes before selecting a representation.
+    if plain.bytes.len() > ORDER_THRESHOLD {
+        if let Some(order) = Order::from_slice(program, &uses)? {
+            let compact = module(program, &numbers, &uses, Some(order))?;
+            if compact.bytes.len() < plain.bytes.len() {
+                return Ok(compact);
             }
         }
     }
-    if uses.iter().filter(|&&n| n != 0).count() > MAX_REGS {
-        return Err("Wasm register limit exceeded".into());
-    }
+    Ok(plain)
+}
+
+fn module<'a>(
+    program: &'a Program,
+    numbers: &[usize],
+    uses: &[usize],
+    order: Option<Order>,
+) -> Result<Plan<'a>> {
     let mut locals = vec![None; uses.len()];
     let mut args = vec![];
     let mut shared = vec![];
-    let mut atoms = Atoms::default();
+    let mut atoms = Atoms {
+        order,
+        ..Atoms::default()
+    };
     for (id, inst) in program.code.iter().enumerate() {
         if uses[id] == 0 {
             continue;
@@ -94,14 +133,17 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
             args.push(id);
             continue;
         }
-        // Preserve literal IDs in register order even if emission reorders
-        // independent expressions or evaluates a select's guard last.
-        if inst.ty == Ty::Text {
-            if let Some(raw) = inst.op.strip_prefix("const ") {
-                atoms.intern(&raw[1..raw.len() - 1]);
-            }
-        }
-        if uses[id] > 1 {
+        // Intern live text in original order, even when select emits its
+        // guard last. One-byte immediates are as cheap as a local.get.
+        let small = inst
+            .op
+            .strip_prefix("const ")
+            .is_some_and(|raw| match inst.ty {
+                Ty::Bool => true,
+                Ty::Text => atoms.intern(&raw[1..raw.len() - 1]) < 64,
+                Ty::Int => raw.parse::<i64>().is_ok_and(|n| (-64..64).contains(&n)),
+            });
+        if uses[id] > 1 && !small {
             shared.push(id);
         }
     }
@@ -121,18 +163,20 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
     // definitions are emitted directly on the operand stack at their use.
     let mut work = Vec::new();
     for (index, id) in shared.into_iter().enumerate() {
-        emit(&mut body, program, &locals, &atoms, &mut work, id)?;
+        emit(&mut body, program, numbers, &locals, &atoms, &mut work, id)?;
         let local = (args.len() + index) as u32;
         body.instruction(&I::LocalSet(local));
         locals[id] = Some(local);
     }
     for slot in &program.releases {
         if let Some(tag) = slot.enabled {
-            emit(&mut body, program, &locals, &atoms, &mut work, tag)?;
+            emit(&mut body, program, numbers, &locals, &atoms, &mut work, tag)?;
         } else {
             body.instruction(&I::I64Const(1));
         }
-        emit(&mut body, program, &locals, &atoms, &mut work, slot.reg)?;
+        emit(
+            &mut body, program, numbers, &locals, &atoms, &mut work, slot.reg,
+        )?;
     }
     body.instruction(&I::End);
     let mut code = CodeSection::new();
@@ -154,6 +198,7 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
 fn emit(
     body: &mut Function,
     program: &Program,
+    numbers: &[usize],
     locals: &[Option<u32>],
     atoms: &Atoms<'_>,
     work: &mut Vec<(usize, bool)>,
@@ -161,13 +206,16 @@ fn emit(
 ) -> Result<()> {
     work.push((root, false));
     while let Some((id, ready)) = work.pop() {
+        let id = numbers[id];
         let inst = &program.code[id];
         if let Some(local) = locals[id] {
             body.instruction(&I::LocalGet(local));
         } else if let Some(raw) = inst.op.strip_prefix("const ") {
             let literal = match inst.ty {
                 Ty::Bool => i64::from(raw == "true"),
-                Ty::Int => raw.parse().map_err(|_| "invalid integer literal")?,
+                Ty::Int => atoms.encode(Value::Int(
+                    raw.parse().map_err(|_| "invalid integer literal")?,
+                ))?,
                 Ty::Text => atoms.encode(Value::Text(&raw[1..raw.len() - 1]))?,
             };
             body.instruction(&I::I64Const(literal));
@@ -311,6 +359,9 @@ pub(super) fn preflight(program: &Program, backend: Backend) -> Result<()> {
 
 pub(super) fn check<'a>(program: &'a Program, regs: &[Value<'a>], backend: Backend) -> Result<()> {
     let mut plan = lower(program)?;
+    if let Some(order) = &mut plan.atoms.order {
+        order.bind(&plan.args, regs)?;
+    }
     let mut args = Vec::with_capacity(plan.args.len());
     for &id in &plan.args {
         if let Value::Text(s) = regs[id] {
@@ -341,6 +392,9 @@ fn compare(
             Some(r) => i64::from(regs[r].boolean()?),
             None => 1,
         };
+        // The same injective encoding covers every literal and bound
+        // input, including the integer zero used for absent padding.
+        // Compare the expected code directly. Mail always uses host values.
         let payload = atoms.encode(regs[slot.reg])?;
         if pair[0].i64() != Some(tag) || pair[1].i64() != Some(payload) {
             return Err("Wasm result disagrees with reference execution".into());
@@ -403,6 +457,82 @@ mod tests {
             invoke(&plan.bytes, &[Val::I64(b)], &mut results, FUEL).unwrap();
             let outputs: Vec<_> = results.iter().map(|v| v.i64().unwrap()).collect();
             assert_eq!(outputs, [1, 2, 1, b, 1 - b, 1 - b]);
+        }
+    }
+
+    #[test]
+    fn sharing_preserves_live_literal_order_typed_operands_and_slot_count() {
+        let source = r#"input x: Int; input y: Int;
+            let dead = if x < y { "B" } else { "A" };
+            reveal if x < y { "A" } else { "B" } to r;
+            reveal if x < y { "A" } else { "B" } to r;
+            reveal if y < x { "A" } else { "B" } to r;
+            reveal x < y to r when x < y;
+            reveal y < x to r when y < x;"#;
+        let program = parser(source).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        assert_eq!(plan.atoms.encode(Value::Text("A")).unwrap(), 0);
+        assert_eq!(plan.atoms.encode(Value::Text("B")).unwrap(), 1);
+        for (x, y) in [(1, 2), (2, 1), (1, 1)] {
+            let mut results = vec![Val::I64(0); 10];
+            invoke(&plan.bytes, &[Val::I64(x), Val::I64(y)], &mut results, FUEL).unwrap();
+            let words: Vec<_> = results.iter().map(|v| v.i64().unwrap()).collect();
+            let (a, b) = (i64::from(x < y), i64::from(y < x));
+            assert_eq!(words, [1, 1 - a, 1, 1 - a, 1, 1 - b, a, a, b, b]);
+        }
+    }
+
+    #[test]
+    fn mirrored_order_tests_share_code_without_losing_ties_or_presence() {
+        let source = "input x: Int; input y: Int;
+            reveal x >= y to r; reveal y <= x to r;
+            reveal y < x to r when x >= y; reveal x > y to r when y <= x;";
+        let program = parser(source).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        // Keep the first live spelling for each comparison. Only the
+        // later, equivalent uses should disappear from the code.
+        let direct = source.replace("y <= x", "x >= y").replace("x > y", "y < x");
+        let reference = parser(&direct).unwrap().program().unwrap();
+        assert_eq!(plan.bytes, lower(&reference).unwrap().bytes);
+        for x in [i64::MIN, 0, i64::MAX] {
+            for y in [i64::MIN, 0, i64::MAX] {
+                let mut results = vec![Val::I64(0); 8];
+                invoke(&plan.bytes, &[Val::I64(x), Val::I64(y)], &mut results, FUEL).unwrap();
+                let words: Vec<_> = results.iter().map(|v| v.i64().unwrap()).collect();
+                let (a, b) = (i64::from(x >= y), i64::from(x > y));
+                assert_eq!(words, [1, a, 1, a, a, b, a, b]);
+            }
+        }
+    }
+
+    #[test]
+    fn ordered_integer_payloads_require_exact_codes_even_when_absent() {
+        let mut source = String::from("input t: Int; let a0 = true;");
+        for n in 1..=800 {
+            source.push_str(&format!("let a{n} = a{} && t < {};", n - 1, i64::MAX - n));
+        }
+        source.push_str("reveal a800 to r; reveal t to r; reveal t to r when !a800;");
+        let program = parser(&source).unwrap().program().unwrap();
+        let mut plan = lower(&program).unwrap();
+        let mut regs = vec![Value::Int(i64::MIN)];
+        for inst in &program.code[1..] {
+            regs.push(super::super::eval(inst, &regs).unwrap());
+        }
+        let order = plan.atoms.order.as_mut().unwrap();
+        order.bind(&plan.args, &regs).unwrap();
+        let min = order.encode(i64::MIN).unwrap();
+        let padding = order.encode(0).unwrap();
+        assert_ne!(min, padding);
+        let mut out = vec![Val::I64(0); 6];
+        invoke(&plan.bytes, &[Val::I64(min)], &mut out, FUEL).unwrap();
+        assert_eq!(out[3].i64(), Some(min));
+        assert_eq!(out[4].i64(), Some(0));
+        assert_eq!(out[5].i64(), Some(padding));
+        compare(&program, &regs, &plan.atoms, &out).unwrap();
+        for (index, wrong) in [(3, i64::MIN), (3, padding), (5, min), (5, i64::MAX)] {
+            let mut corrupt = out.clone();
+            corrupt[index] = Val::I64(wrong);
+            assert!(compare(&program, &regs, &plan.atoms, &corrupt).is_err());
         }
     }
 
