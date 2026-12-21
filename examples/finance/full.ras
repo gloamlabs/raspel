@@ -265,10 +265,9 @@ if op == 10 {
                         tip = 18446744073709551615;
                     } else {
                         let priceunits = e * units;
-                        if priceunits > 18446744073708551616 {
-                            tip = 0;
-                        } else {
-                            tip = (priceunits + 999999) / 1000000;
+                        tip = priceunits / 1000000;
+                        if priceunits % 1000000 > 0 {
+                            tip = tip + 1;
                         }
                     }
                 }
@@ -354,19 +353,16 @@ if op == 10 {
                 require e <= 64;
                 let cost = e * 300 + a * 720 + b * 2400 + c * 6690 + d * 4800 + capped / 4 + g + count * 8;
                 let bonus = 2500 * (a + b + c + d);
-                var reward = 0;
-                if i > 18446744073709551615 - bonus {
-                    reward = i - (18446744073709551615 - bonus) - 1;
-                } else {
-                    reward = i + bonus;
+                var tip = i;
+                if tip > 1099511627775 {
+                    tip = 1099511627775;
                 }
+                var reward = tip + bonus;
                 if reward > 1099511627775 {
                     reward = 1099511627775;
                 }
                 out.p = cost;
-                let paid = reward;
-                require paid <= 1099511627775;
-                out.q = paid * 1000000 / (cost + 1);
+                out.q = reward * 1000000 / (cost + 1);
             } else {
                 # Operation 14
                 require op == 14;
