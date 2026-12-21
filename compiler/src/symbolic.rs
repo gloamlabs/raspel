@@ -302,15 +302,20 @@ impl Problem<'_> {
         live
     }
 
-    // Some Z3 versions time out on incremental String checks that the
-    // default tactic decides immediately in isolation. Run that tactic
-    // on the current assertion stack, preserving the domain and prefixes.
-    fn paired_check(&self) -> &'static str {
+    // Z3's incremental solver gives up or times out on some String checks
+    // that its non-incremental core decides at once. With a Text input,
+    // send every check in the batch to that core. The tactic `default` is
+    // not enough: on a request-strategy batch it runs into the timeout.
+    fn solver_options(&self) -> &'static str {
         if self.closed_text() {
-            "(check-sat)"
+            ""
         } else {
-            "(check-sat-using default)"
+            "(set-option :combined_solver.ignore_solver1 true)\n"
         }
+    }
+
+    fn paired_check(&self) -> &'static str {
+        "(check-sat)"
     }
 
     // A proof uses one fresh solver for the common domain and all of
@@ -345,7 +350,7 @@ impl Problem<'_> {
         // to false. Both worlds use the same dependency-closed slice.
         self.include_domain_and_dependencies(&mut live);
         let copies = if tags.is_empty() { 1 } else { 2 };
-        let mut smt = String::from("(set-option :timeout 5000)\n");
+        let mut smt = format!("{}(set-option :timeout 5000)\n", self.solver_options());
         for w in 0..copies {
             let (defs, domain) = self.world(w, false, &live);
             smt.push_str(&defs);
@@ -375,7 +380,7 @@ impl Problem<'_> {
         conditions: Vec<String>,
         live: &[bool],
     ) -> (String, Vec<String>) {
-        let mut smt = String::from("(set-option :timeout 5000)\n");
+        let mut smt = format!("{}(set-option :timeout 5000)\n", self.solver_options());
         let mut names = vec![];
         for w in 0..copies {
             let (defs, domain) = self.world(w, false, live);
@@ -403,7 +408,12 @@ impl Problem<'_> {
             return Ok(String::new());
         }
         writeln!(smt, "(get-value ({}))", names.join(" ")).unwrap();
-        let response = solve(&smt)?;
+        // After an unknown, Z3 has no model and rejects get-value. Report
+        // that as inconclusive, the same as an unknown check elsewhere.
+        let response = match solve(&smt) {
+            Err(e) if e.starts_with("solver failure: unknown") => return Err(INCONCLUSIVE.into()),
+            other => other?,
+        };
         let values = response
             .strip_prefix("sat\n")
             .ok_or("could not extract a witness")?;

@@ -70,6 +70,35 @@ class Symbolic(unittest.TestCase):
         self.assertIn("case0_t0", log)
         self.assertIn("case1_t0", log)
 
+    def test_text_input_request_strategy_reaches_a_verdict(self):
+        # The request-strategy batch with a Text input: the default tactic
+        # runs into the five-second timeout here, while the non-incremental
+        # core finds the witness at once. Before 04ce33b this was a DENY.
+        policy = """
+            input x0: Int;
+            input x1: Int;
+            input t0: Text;
+            assume ((x0 >= 0) && (4 >= x0));
+            assume ((x1 >= 0) && (4 >= x1));
+            assume ((t0 == "a") || ((t0 == "b") || (t0 == "c")));
+            observer o budget 1;
+            observer p budget 0;
+            coalition c o p budget 2;
+            knows o t0;
+            allow o x0;
+            allow c (if ((x0 <= 1) || (x1 < 4)) { (if (x1 < 2) { t0 } else { t0 }) } else { (if (x0 < 2) { t0 } else { "a" }) });
+        """
+        source = """
+            input x0: Int;
+            input t0: Text;
+            request ("a" != t0) by o when (t0 != (if (x0 > 2) { "b" } else { t0 }));
+            request x0 by o when (t0 != (if (x0 > 2) { "b" } else { t0 }));
+            reveal (if (x0 < 3) { x0 } else { x0 }) to o;
+        """
+        log = self.invoke(policy, source, 1)
+        self.assertIn("DENY o | strategy", log)
+        self.assertNotIn("INCONCLUSIVE", log)
+
     def test_boolean_truth_tables_against_finite_oracle(self):
         # Every Boolean function of two inputs, under four distinct contracts.
         prefix = "input x: Bool; input y: Bool; "
