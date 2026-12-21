@@ -4,7 +4,23 @@ use std::{
     fs::{self, File, OpenOptions},
     io,
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+// A crashed writer can leave its unpublished snapshot behind. The lock
+// serializes writers, so once it is held every `.pending-*` entry is stale:
+// removing it also keeps an uncommitted snapshot from lingering on disk.
+fn remove_stale_pending(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(".pending-")
+            && !entry.file_type()?.is_dir()
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
 
 pub fn create(dir: &Path) -> io::Result<File> {
     let mut builder = fs::DirBuilder::new();
@@ -13,9 +29,50 @@ pub fn create(dir: &Path) -> io::Result<File> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(dir)?;
-    let lock = File::create_new(dir.join("session.lock"))?;
+    match builder.create(dir) {
+        Ok(()) => {}
+        // A crash between creating the directory and saving the first
+        // snapshot used to brick it: re-init failed with `File exists`
+        // while every other command failed for want of a snapshot.
+        // Recover only a private directory holding nothing but the lock
+        // (and stale pending files); anything else is a real runtime.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o077 != 0 {
+                    return Err(e);
+                }
+            }
+            if !metadata.is_dir() {
+                return Err(e);
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    // The lock file may not exist yet if the crash came before it.
+    let lock = match File::create_new(dir.join("session.lock")) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("session.lock"))?,
+        Err(e) => return Err(e),
+    };
     lock.lock()?;
+    // Re-check under the lock: a concurrent init that won the race will
+    // have saved its snapshot by the time we get here.
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        if name != "session.lock" && !name.to_string_lossy().starts_with(".pending-") {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "runtime directory is already initialized",
+            ));
+        }
+    }
+    remove_stale_pending(dir)?;
     Ok(lock)
 }
 
@@ -25,6 +82,7 @@ pub fn lock(dir: &Path) -> io::Result<File> {
         .write(true)
         .open(dir.join("session.lock"))?;
     lock.lock()?;
+    remove_stale_pending(dir)?;
     Ok(lock)
 }
 
@@ -33,7 +91,14 @@ pub fn replace(
     name: &str,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let tmp = dir.join(format!(".pending-{}", std::process::id()));
+    // Unique per call, not just per process: a stale file from a crashed
+    // writer whose pid was reused must not fail this save.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!(
+        ".pending-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -118,6 +183,47 @@ mod tests {
             let _lock = lock(&dir).unwrap();
             assert_eq!(fs::read_to_string(dir.join("state")).unwrap(), expected);
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stale_pending_is_cleaned_and_pid_reuse_saves() {
+        let dir = std::env::temp_dir().join(format!("raspel-pending-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        drop(create(&dir).unwrap());
+        replace(&dir, "state", |file| file.write_all(b"prior")).unwrap();
+        // Leftovers from a crashed writer, including one named for this
+        // very pid (the pid-reuse case that used to fail the save).
+        fs::write(dir.join(format!(".pending-{}", std::process::id())), b"stale").unwrap();
+        fs::write(dir.join(".pending-999999-0"), b"stale").unwrap();
+        let _lock = lock(&dir).unwrap();
+        assert!(!dir.join(format!(".pending-{}", std::process::id())).exists());
+        assert!(!dir.join(".pending-999999-0").exists());
+        replace(&dir, "state", |file| file.write_all(b"next")).unwrap();
+        assert_eq!(fs::read(dir.join("state")).unwrap(), b"next");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_init_recovers_but_initialized_dir_refuses() {
+        let dir = std::env::temp_dir().join(format!("raspel-init-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // Crash after the directory (and lock) appeared, before any save.
+        drop(create(&dir).unwrap());
+        drop(create(&dir).unwrap());
+        // Crash before even the lock file appeared.
+        fs::remove_file(dir.join("session.lock")).unwrap();
+        fs::write(dir.join(".pending-1-0"), b"stale").unwrap();
+        let lock = create(&dir).unwrap();
+        assert!(!dir.join(".pending-1-0").exists());
+        replace(&dir, "state", |file| file.write_all(b"saved")).unwrap();
+        drop(lock);
+        // Once a snapshot exists, init must refuse as before.
+        assert_eq!(
+            create(&dir).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(dir.join("state")).unwrap(), b"saved");
         fs::remove_dir_all(dir).unwrap();
     }
 }

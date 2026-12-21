@@ -179,6 +179,62 @@ impl Pair<'_> {
     }
 }
 
+// Pair each tag with its solver answer. An `unknown` normally makes the
+// whole batch inconclusive, but not when another check already answered
+// `sat`: every caller treats `true` as a witness that denies the release
+// or demands further checking, never as an approval, so reporting the
+// unknown checks as `true` too stays fail-closed while letting the
+// decisive violation surface as a denial instead of INCONCLUSIVE.
+fn batch_results<'a, T>(
+    tags: Vec<T>,
+    answers: impl Iterator<Item = &'a str>,
+) -> Result<Vec<(T, bool)>> {
+    let answers: Vec<&str> = answers.collect();
+    let decisive = answers.contains(&"sat");
+    tags.into_iter()
+        .zip(answers)
+        .map(|(tag, answer)| {
+            let verdict = match answer {
+                "sat" => true,
+                "unsat" => false,
+                "unknown" if decisive => true,
+                "unknown" => {
+                    return Err("INCONCLUSIVE: solver returned unknown or timed out".into())
+                }
+                _ => return Err("unexpected solver response to paired checks".into()),
+            };
+            Ok((tag, verdict))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::batch_results;
+
+    #[test]
+    fn decisive_sat_wins_over_unknown() {
+        assert_eq!(
+            batch_results(vec!["a", "b"], ["sat", "unknown"].into_iter()).unwrap(),
+            vec![("a", true), ("b", true)]
+        );
+        assert_eq!(
+            batch_results(vec!["a", "b"], ["unknown", "sat"].into_iter()).unwrap(),
+            vec![("a", true), ("b", true)]
+        );
+    }
+
+    #[test]
+    fn unknown_without_sat_stays_inconclusive() {
+        assert!(batch_results(vec!["a", "b"], ["unsat", "unknown"].into_iter()).is_err());
+        assert!(batch_results(vec!["a"], ["unknown"].into_iter()).is_err());
+        assert_eq!(
+            batch_results(vec!["a", "b"], ["unsat", "sat"].into_iter()).unwrap(),
+            vec![("a", false), ("b", true)]
+        );
+    }
+}
+
 struct Problem<'a> {
     program: &'a Program,
     policy: &'a Policy,
@@ -324,10 +380,7 @@ impl Problem<'_> {
         if !parse(answers.next().unwrap())? {
             return Err("empty input domain: inconsistent assumptions".into());
         }
-        tags.into_iter()
-            .zip(answers)
-            .map(|(tag, answer)| Ok((tag, parse(answer)?)))
-            .collect()
+        batch_results(tags, answers)
     }
 
     fn query_script(
