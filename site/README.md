@@ -22,6 +22,12 @@ npm --prefix site run check:links
 
 `build` writes `site/dist/`. `check:links` reads every built page and fails on any internal link or asset that points nowhere.
 
+## Deploys
+
+The Vercel project is connected to this repository. A merge to `main` deploys raspel.org; a push to a `design/*` branch gets a preview link on its pull request. Other branches never build.
+
+A build also runs only when the push touched `site/`, `docs/`, `examples/` or `compiler/README.md`, so compiler-only commits skip it. The project builds from `site/` with `npm ci` and `npm run build`, and `vercel.json` here sets the headers.
+
 ## Where the content comes from
 
 The site renders the repository; it does not copy it.
