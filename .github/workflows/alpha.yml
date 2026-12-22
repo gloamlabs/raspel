@@ -49,6 +49,7 @@ jobs:
           cargo clippy --locked --offline --all-targets -- -D warnings
           cargo run --locked --offline --example fees
           cargo run --locked --offline --example quorum
+          cargo run --locked --offline --example quorum_bench -- 1 4
       - name: Test the compiler and local runtime
         run: |
           cargo test --manifest-path proof/Cargo.toml --locked --offline

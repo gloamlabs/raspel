@@ -96,3 +96,26 @@ Each witness sees its own stable random handle, database identifier, local revis
 The client uses the existing [XChaCha20-Poly1305 implementation](https://docs.rs/chacha20poly1305/0.10.1/chacha20poly1305/) under a separate quorum domain. Associated data locally binds the ordered database IDs and handles, member index, session ID and physical revision. The ciphertext includes the promised and accepted ballots, logical revision and checkpoint. The 72-byte header leaves **1,048,504 bytes** for a summary. A larger join is refused. When storage succeeds, both approval and denial use the same sequence of padded writes. Invalid candidates and unavailable quorums can stop earlier.
 
 Each reachable, initialized witness transfers one read and two writes of 1,048,596 ciphertext bytes apiece per normal attempt. Four healthy witnesses transfer about 12 MiB plus framing. Storage is one current record per member per handle. The verifier retains the existing bounds on symbolic regions and composition work. This version favors simple traffic padding over bandwidth efficiency.
+
+### Measure admission traffic and latency
+
+The [synthetic benchmark](examples/quorum_bench.rs) runs the RPC codec over local Unix sockets with one temporary SQLite database per member. It counts actual bytes in each direction at the client, including RPC framing. Every reachable member must transfer the same number of bytes in each direction across both outcomes. The timer covers `admit`, including encryption, all three communication rounds and SQLite commits. Setup, certificate generation, independent verification, enrollment and a warm-up pair are excluded.
+
+```sh
+cd continuity
+cargo run --locked --release --example quorum_bench -- 20 4
+cargo run --locked --release --example quorum_bench -- 20 7
+```
+
+The first argument is the number of measured pairs and the second is the roster size. Each pair repeats the safe query and attempts the incompatible query in alternating order. The harness verifies the decision and checks the logical revision on approvals. CI runs a single pair as a traffic and correctness check without timing thresholds.
+
+One local baseline on an Apple M5 Pro running macOS with Rust 1.97.1, release build, all members healthy, 20 samples per row. The values are nearest-rank percentiles. Bytes are totals per admission across the roster.
+
+| Votes | Decision | Sent bytes | Received bytes | p50 ms | p95 ms |
+|---|---|---:|---:|---:|---:|
+| 3 of 4 | Allow | 8,390,504 | 4,195,224 | 102.980 | 107.954 |
+| 3 of 4 | Deny | 8,390,504 | 4,195,224 | 101.100 | 113.017 |
+| 5 of 7 | Allow | 14,683,382 | 7,341,642 | 214.999 | 243.448 |
+| 5 of 7 | Deny | 14,683,382 | 7,341,642 | 222.391 | 238.617 |
+
+This measures a single host and filesystem. WAN latency, transport encryption, contention and operator failures are outside the experiment. Equal byte counts do not imply indistinguishable timing. Small sample counts make the tail estimates sensitive to individual runs.
