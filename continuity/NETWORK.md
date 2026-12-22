@@ -75,15 +75,18 @@ Each runner generates fresh keys. The jobs exchange public certificates, random
 database IDs, temporary relay addresses and digests of one-use test commands
 through artifacts scoped to the workflow run and attempt. Artifacts expire
 after one day. Trust includes the repository, CI and artifact service.
-A Cloudflare Quick Tunnel per witness carries WebSocket frames to a fixed
-loopback adapter. The adapter forwards the Rust RPC stream without terminating
-its inner pinned TLS connection. The public adapter accepts only a predetermined
-sequence of stop and start tokens, plus a separate exit token. The relay
-provider can see control traffic, endpoint metadata, timing and lengths, and
-can interrupt traffic. This fixture is only for synthetic CI data. The test
-never uses a real disclosure history or a production identity.
+Each witness receives WebSocket frames through a temporary relay to a
+fixed loopback adapter. The original outage runs used Cloudflare Quick
+Tunnels. The [Byzantine lab](lab/BYZANTINE.md) uses a temporary Pinggy TCP
+relay and mutually authenticated outer TLS. The adapter forwards the
+Rust RPC stream without terminating its inner pinned TLS connection.
+It accepts only a predetermined sequence of one-use lab controls and a
+separate exit token. Relay providers can see endpoint metadata, timing and
+lengths and can interrupt traffic. Earlier HTTP relays could also see
+control traffic. This fixture uses only synthetic histories and disposable
+identities.
 
-A run checks the original predicate and a changed predicate, stops each witness
+The outage suite checks the original predicate and a changed predicate, stops each witness
 in turn, then stops the first two simultaneously. It checks the policy again
 during staggered recovery. Witness restarts reopen that job's SQLite file.
 The final phase permanently ends job 2 and then job 3. The client checks the

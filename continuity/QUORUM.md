@@ -39,7 +39,7 @@ The design draws on [Malkhi and Reiter's Byzantine quorum systems](https://peopl
 
 A **ballot** orders attempts across devices. It contains a 64-bit counter and a fresh 192-bit random tie breaker. Ballot uniqueness depends on trustworthy OS randomness across devices and restores. A **logical revision** counts transitions on the adopted history, including denials and possibly unused charges. A **physical revision** counts successful writes at one witness. Physical revisions can differ across witnesses. Neither revision selects a winner.
 
-1. **Read.** By default, contact the whole roster. With the optional encrypted cache, read only the missing positions. Authenticate each record before interpreting its contents. A missing slot is an empty participant. Malformed responses, failed requests and timeouts contribute no vote. Require at least q usable replies. Enrollment refuses an observed accepted history. Ordinary admission requires an existing accepted history.
+1. **Read.** By default, contact the whole roster. With the optional encrypted cache, read only the missing positions. Authenticate each record before interpreting its contents. A missing slot is an empty participant only if this client has never observed a head at that position. Exclude [regressions](#when-a-witness-contradicts-itself). Malformed responses, failed requests and timeouts contribute no vote. Require at least q usable replies. Enrollment refuses an observed accepted history. Ordinary admission requires an existing accepted history.
 2. **Prepare.** Pick a ballot above every authenticated promise read. At each member, conditionally replace the exact observed head with a fresh encryption of that promise and the member's previous accepted ballot and checkpoint. Empty slots use create-only insertion. If the read was stale the compare-and-set fails. Require q successful writes. Only those members participate in the next phase.
 3. **Adopt and check.** Among successful promises select the greatest authenticated **accepted ballot**. A single such record can carry the only surviving evidence of a prior release in this quorum. Check the independently verified candidate against that checkpoint using [partition composition](../proof/COMPOSITION.md). On refusal retain the old partition. Explicit enrollment alone may start without an accepted value.
 4. **Accept.** Encrypt the resulting checkpoint separately for each prepared member. Replace only the exact promise head, including its nonce. A concurrent higher promise invalidates that write. Require q acknowledgments for this attempt before returning a decision. Only an approved join returns the borrowed, verified Wasm bytes to the trusted host.
@@ -193,3 +193,60 @@ A second comparison used the same machine, compiler, fixture and sample count as
 | 5 of 7 | Deny | 211.103 / 231.146 | 199.874 / 228.228 |
 
 Wire counts were unchanged. This experiment measures elapsed time for one client. It does not establish lower CPU usage or higher throughput under concurrent load.
+
+## When a witness contradicts itself
+
+There are three separate questions for each position.
+
+1. **Authenticity.** Can the trusted client authenticate this record for the exact roster, position, history and physical revision? A modified ciphertext supplies no predecessor.
+2. **Continuity.** Has this client already seen evidence inconsistent with the reply? A previously valid record can still be old.
+3. **Agreement.** Which positions actually acknowledged this attempt? A correctly formed acknowledgment can come from a witness that discarded the write.
+
+The client now remembers one head per position, including successful writes
+from a round that fell short of a quorum. Let the remembered head at i be
+Fᵢ = (r, n), the physical revision and nonce. With no previous head the
+client may accept an authenticated record or an empty slot. Once Fᵢ exists,
+the only usable responses are that same head or an authenticated record at
+a greater physical revision. An empty slot, an older head or a different
+nonce at r is a regression. Failed authentication never moves Fᵢ. An
+acknowledged conditional write supplies the exact outgoing head even when
+another position fails. Timeouts supply no evidence of absence.
+
+This rule can only remove a candidate vote. It never promotes a head to an
+accepted ballot. A correct append-only store cannot regress, so under the
+model the additional check excludes only positions that violated the
+storage contract. Reported contradictions can also result from operator
+mistakes. The check neither identifies intent nor proves misbehavior to
+third parties.
+
+The [Rust implementation](src/quorum.rs) uses fixed-size masks for usable
+predecessors, prepare acknowledgments and accept acknowledgments. Each bit
+is one pinned position. Every phase needs at least 2f + 1 distinct bits.
+Only prepared positions receive accept writes. The trusted host can inspect
+`QuorumHistory::last_report()` or `PredicateHistory::last_report()` for
+these masks, invalid records and regressions. They describe the most recent
+transition attempted. A failure before a transition starts does not reset
+the previous report. Keep this metadata local. Only the actual admission
+result can authorize disclosure.
+
+The head memory lasts for the lifetime of the Rust history, including
+transport replacement. It is independent of the optional encrypted cache.
+It does not persist across process restart. A fresh client, including each
+one-request native bridge invocation, still relies on the original honest
+intersection and ballot adoption rules. A false acknowledgment that is never
+contradicted may remain undetectable.
+
+### A stale majority with one honest current record
+
+Suppose W0 lies, W1 and W2 store a charge, and W3 is offline. The first
+accept set is {0,1,2}. W1 then goes offline and W3 returns. A new client
+reaches {0,2,3}. W0 and W3 have only enrollment. The client must follow
+W2's higher accepted ballot even though two records agree on the older
+state. If the same client already saw W0 acknowledge the charge, W0's
+contradiction can instead leave only two usable positions. The safe outcome
+then is unavailability. Neither path permits the incompatible disclosure.
+
+An absent acknowledgment after storage is an ambiguous result. A later
+client may have to honor the charge even if the earlier caller received
+nothing. A timeout never authorizes a release or justifies a smaller quorum.
+See the [fault experiment](lab/BYZANTINE.md) for the synthetic schedules.
