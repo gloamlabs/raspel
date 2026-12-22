@@ -1,13 +1,13 @@
 //! One Chrome native-messaging request per process. The browser cannot
 //! choose a roster, scope, file, endpoint, credential or enrollment mode.
 #![forbid(unsafe_code)]
-use raspel_continuity::{tls::Remote, Credentials, Error, PredicateHistory, Witness};
+mod roster;
+use raspel_continuity::{Error, PredicateHistory};
 use serde::Deserialize;
 use std::{
-    env, fs,
+    env,
     io::{self, Read, Write},
     path::PathBuf,
-    time::Duration,
 };
 use zeroize::Zeroizing;
 
@@ -37,36 +37,10 @@ fn digest(value: &str) -> Result<[u8; 32], Error> {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(env::var_os("RASPEL_ROSTER").ok_or(Error::Invalid)?);
-    if !dir.is_absolute() {
-        return Err(Error::Invalid.into());
-    }
-    let roster = fs::read_to_string(dir.join("members"))?;
-    let mut keys = Vec::new();
-    let mut nodes: Vec<Box<dyn Witness + Send>> = Vec::new();
-    let mut pins = Vec::new();
-    for (i, line) in roster.lines().enumerate() {
-        if i >= 16 {
-            return Err(Error::Invalid.into());
-        }
-        let (addr, name) = line.split_once(' ').ok_or(Error::Invalid)?;
-        let path = dir.join(i.to_string());
-        let pin = fs::read(path.join("peer.der"))?;
-        if pins.contains(&pin) {
-            return Err(Error::Invalid.into());
-        }
-        pins.push(pin);
-        let secret = Zeroizing::new(fs::read(path.join("session.bin"))?);
-        keys.push(Credentials::from_trusted_store(
-            secret.as_slice().try_into()?,
-        ));
-        nodes.push(Box::new(Remote::new(
-            addr.parse()?,
-            name,
-            &path,
-            Duration::from_secs(5),
-        )?));
-    }
-    let mut history = PredicateHistory::new(&keys, nodes, Duration::from_secs(6))?;
+    roster::with_history(&dir, process)
+}
+
+fn process(history: &mut PredicateHistory<'_>) -> Result<(), Box<dyn std::error::Error>> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--enroll")) {
         history.enroll()?;
         return Ok(());

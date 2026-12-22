@@ -110,3 +110,13 @@ async def run(root, nodes):
                 raise RuntimeError(
                     f"Unexpected decision for {label} with faulty slot {i}"
                 )
+
+            if label == "lying acknowledgment":
+                # The same live set must first acknowledge and then contradict
+                # its promises. The next case still uses a fresh client.
+                await asyncio.to_thread(
+                    subprocess.run,
+                    [LOCAL / "raspel-fault-lab", "probe", root, str(i)],
+                    check=True,
+                    timeout=50,
+                )

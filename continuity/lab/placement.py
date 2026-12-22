@@ -79,6 +79,10 @@ def main():
         raise SystemExit("Incomplete or unexpected results")
     if not args.service_only and finished != {"2": 14, "3": 17}:
         raise SystemExit("Missing or out-of-order job completion confirmations")
+    check_regions(fields)
+
+
+def check_regions(fields):
     workers = [fields.get("slot-" + str(i), {}) for i in range(4)]
     ids = {w.get("Worker ID") for w in workers}
     if None in ids or len(ids) != 4:

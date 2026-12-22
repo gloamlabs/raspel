@@ -1,6 +1,8 @@
 //! Synthetic CI witness. The mode is fixed at startup by the local test
 //! harness. No production listener or wire protocol accepts these controls.
 #![forbid(unsafe_code)]
+#[path = "../src/roster.rs"]
+mod roster;
 use raspel_continuity::{tls::Server, Error, Handle, Head, Record, Sqlite, Witness, WitnessId};
 use std::{env, net::TcpListener, path::Path, thread, time::Duration};
 
@@ -78,11 +80,44 @@ impl Witness for Fixture {
     }
 }
 
+// Use the same roster loader as the native bridge, but retain the client
+// for two requests. Synthetic fixed digests are confined to this lab.
+fn probe(root: &Path, liar: usize) -> Result<(), Box<dyn std::error::Error>> {
+    if liar >= 4 {
+        return Err("invalid position".into());
+    }
+    roster::with_history(root, |history| {
+        let absent = (liar + 3) % 4;
+        let live = 0b1111u16 ^ (1 << absent);
+        history.admit(&[[11; 32]], [22; 32])?;
+        let first = history.last_report();
+        if first.prepared != live || first.accepted != live {
+            return Err("acknowledgment precondition failed".into());
+        }
+        let result = history.admit(&[[11; 32]], [33; 32]);
+        let second = history.last_report();
+        if result != Err(Error::NoQuorum)
+            || second.regressed != 1 << liar
+            || second.predecessors != (live ^ (1 << liar))
+            || second.invalid != 0
+            || second.prepared != 0
+            || second.accepted != 0
+        {
+            return Err("expected exclusion before prepare".into());
+        }
+        println!("confirmed regression at slot {liar} with zero writes");
+        Ok(())
+    })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let [mode, db, identity] = args.as_slice() else {
         return Err("expected mode, fixture store and TLS directory".into());
     };
+    if mode == "probe" {
+        return probe(Path::new(db), identity.parse()?);
+    }
     let mode = match mode.as_str() {
         "stale" => Fault::Stale,
         "corrupt" => Fault::Corrupt,
