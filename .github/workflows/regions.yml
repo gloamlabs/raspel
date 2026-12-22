@@ -42,34 +42,24 @@ jobs:
         if: matrix.slot != 'client'
         run: |
           cd "$RUNNER_TEMP"
-          case "$(uname -m)" in
-            x86_64) arch=amd64; sha=758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2 ;;
-            aarch64) arch=arm64; sha=4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947 ;;
-            *) exit 1 ;;
-          esac
-          curl -fsSL --retry 2 -o cloudflared "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-$arch"
-          echo "$sha  cloudflared" | sha256sum -c -
-          chmod 700 cloudflared
-          # A generated hostname can precede actual tunnel registration.
-          # Use HTTP/2 transport on CI and require a live process and DNS.
-          for generation in 1 2; do
-            ./cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:18070 >relay.log 2>&1 </dev/null &
-            pid=$!
-            echo "$pid" > relay.pid
-            for attempt in {1..40}; do
-              kill -0 "$pid" 2>/dev/null || break
-              host=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' relay.log | head -1)
-              if [[ -n "$host" ]] && grep -q 'Registered tunnel connection' relay.log && getent ahosts "${host#https://}" >/dev/null; then
-                echo "ENDPOINT=wss://${host#https://}" >> "$GITHUB_ENV"
-                exit 0
-              fi
-              sleep 2
-            done
-            echo "Relay $generation unavailable"
-            tail -6 relay.log
-            kill "$pid" 2>/dev/null || true
-            wait "$pid" || true
+          # Only the fixed loopback WebSocket adapter is reachable.
+          # No runner key, agent, shell or credentials are forwarded.
+          ssh -T -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentityFile=none \
+            -o ForwardAgent=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 \
+            -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$RUNNER_TEMP/relay_hosts" \
+            -o ConnectTimeout=15 -R 80:127.0.0.1:18070 nokey@localhost.run >relay.log 2>&1 </dev/null &
+          pid=$!
+          echo "$pid" > relay.pid
+          for attempt in {1..45}; do
+            kill -0 "$pid" 2>/dev/null || break
+            host=$(grep -Eo 'https://[a-z0-9-]+\.(lhr\.life|localhost\.run)' relay.log | tail -1)
+            if [[ -n "$host" ]] && getent ahosts "${host#https://}" >/dev/null; then
+              echo "ENDPOINT=wss://${host#https://}" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
           done
+          grep -E 'denied|refused|closed|timed out|failure|failed|tunneled' relay.log | tail -4 || true
           exit 1
       - name: Generate disposable identities
         run: '"$RUNNER_TEMP/venv/bin/python" continuity/lab/regions.py prepare'
@@ -88,7 +78,7 @@ jobs:
         run: |
           if [[ -f "$RUNNER_TEMP/relay.pid" ]]; then
             pid=$(cat "$RUNNER_TEMP/relay.pid")
-            if [[ "$(readlink /proc/$pid/exe)" == "$RUNNER_TEMP/cloudflared" ]]; then
+            if [[ "$(readlink /proc/$pid/exe)" == "$(command -v ssh)" ]]; then
               kill "$pid"
             fi
           fi
