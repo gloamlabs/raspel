@@ -4,7 +4,7 @@ use super::{
     random, successor, Candidate, Committed, Credentials, Error, Head, Record, Result, Witness,
     MAX_SNAPSHOT,
 };
-use std::time::Duration;
+use std::{thread, time::Duration};
 use zeroize::Zeroizing;
 
 mod pool;
@@ -15,6 +15,31 @@ use pool::{Op, Pool, Reply};
 const HEADER: usize = 32 + 32 + 8;
 pub const MAX_QUORUM_SNAPSHOT: usize = MAX_SNAPSHOT - HEADER;
 const MAX_MEMBERS: usize = 16;
+
+// Keep keys and plaintext inside the client. A single scoped helper
+// processes half of a batch while the caller processes the other half.
+// No RPC can start until both halves have completed successfully.
+fn client_batch<T: Send, U: Send>(
+    mut items: Vec<T>,
+    transform: impl Fn(T) -> Result<U> + Sync,
+) -> Result<Vec<U>> {
+    let process = |part: Vec<T>| part.into_iter().map(&transform).collect::<Result<Vec<_>>>();
+    if items.len() < 2 || thread::available_parallelism().map_or(true, |n| n.get() < 2) {
+        return process(items);
+    }
+    let right = items.split_off(items.len().div_ceil(2));
+    thread::scope(|scope| {
+        let helper = thread::Builder::new()
+            .name("raspel-checkpoint".into())
+            .spawn_scoped(scope, move || process(right))
+            .map_err(|_| Error::Unavailable)?;
+        let left = process(items);
+        let right = helper.join().map_err(|_| Error::Unavailable)??;
+        let mut output = left?;
+        output.extend(right);
+        Ok(output)
+    })
+}
 
 #[derive(Default, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 struct Ballot([u8; 32]);
@@ -179,28 +204,27 @@ impl<'a> QuorumHistory<'a> {
             .map(|i| (i, Op::Read))
             .collect();
         replies.extend(self.pool.run(jobs)?);
-        let mut slots = Vec::new();
-        for (i, reply) in replies {
+        let decoded = client_batch(replies, |(i, reply)| {
             match reply {
-                Reply::Loaded(None) => slots.push((i, Slot::default())),
+                Reply::Loaded(None) => Ok(Some((i, Slot::default()))),
                 Reply::Loaded(Some(record)) => {
                     let head = record.head;
                     // Reserve space for both writes. A single exhausted
                     // member must not veto the other members' quorum.
                     if head.revision > i64::MAX as u64 - 2 {
-                        continue;
+                        return Ok(None);
                     }
                     let binding = self.binding(i, head.revision);
-                    if let Ok(slot) = self.keys[i]
+                    Ok(self.keys[i]
                         .open_bound(record, &binding)
                         .and_then(|data| Slot::decode(head, &data))
-                    {
-                        slots.push((i, slot));
-                    }
+                        .ok()
+                        .map(|slot| (i, slot)))
                 }
-                Reply::Stored(_) => return Err(Error::Integrity),
+                Reply::Stored(_) => Err(Error::Integrity),
             }
-        }
+        })?;
+        let slots: Vec<_> = decoded.into_iter().flatten().collect();
         if slots.len() < self.required {
             return Err(Error::NoQuorum);
         }
@@ -215,13 +239,12 @@ impl<'a> QuorumHistory<'a> {
         ballot: Ballot,
         proposal: Option<&Accepted>,
     ) -> Result<()> {
-        let mut jobs = Vec::with_capacity(slots.len());
-        for (i, s) in slots.iter_mut() {
+        let jobs = client_batch(slots.iter_mut().collect(), |(i, s)| {
             let revision = successor(s.head)?;
             let data = encode(ballot, proposal.or(s.accepted.as_ref()));
             let next = self.keys[*i].seal_bound(revision, &data, &self.binding(*i, revision))?;
-            jobs.push((*i, Op::Write(s.head.replace(next.head), next)));
-        }
+            Ok((*i, Op::Write(s.head.replace(next.head), next)))
+        })?;
         let mut stored = [false; MAX_MEMBERS];
         let mut pending = Vec::new();
         for (i, reply) in self.pool.run(jobs)? {
@@ -315,5 +338,33 @@ impl<'a> QuorumHistory<'a> {
             module: candidate.module,
             revision,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_preserves_every_roster_position_including_odd_splits() {
+        for size in 0..=MAX_MEMBERS {
+            let positions: Vec<_> = (0..size).collect();
+            let output = client_batch(positions.clone(), Ok).unwrap();
+            assert_eq!(output, positions);
+        }
+    }
+
+    #[test]
+    fn failure_in_either_half_never_returns_a_partial_batch() {
+        for bad in 0..7 {
+            let result = client_batch((0..7).collect(), |index| {
+                if index == bad {
+                    Err(Error::Unavailable)
+                } else {
+                    Ok(index)
+                }
+            });
+            assert_eq!(result, Err(Error::Unavailable));
+        }
     }
 }

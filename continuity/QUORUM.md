@@ -142,3 +142,18 @@ One local comparison on an Apple M5 Pro running macOS with Rust 1.97.1, release 
 Four warm entries removed one round and reduced traffic from 12,585,728 to 8,390,656 bytes per admission, about one third. Local median approval latency was slightly higher with four witnesses and lower with seven. The bandwidth reduction does not guarantee a latency improvement.
 
 This measures a single host and filesystem. WAN latency, transport encryption, contention and operator failures are outside the experiment. Equal byte counts do not imply indistinguishable timing. Small sample counts make the tail estimates sensitive to individual runs.
+
+### Client processing cost
+
+The client can authenticate or encrypt independent records in parallel. When at least two processors are available, the calling thread and one scoped helper each process part of the batch. Results retain their original positions. Both parts finish before the next RPC phase starts. The same authenticated record format, padding and vote thresholds apply. The witness transport workers still receive only opaque records. A failure to start the helper blocks the operation.
+
+A second comparison used the same machine, compiler, fixture and sample count as above. It compared the serial client at `bf39620` with the two-thread implementation, both with a warm cache. The four-member run measured parallel first and the seven-member run measured serial first. Each cell shows p50 / p95 in milliseconds.
+
+| Votes | Decision | Serial | Two threads |
+|---|---|---:|---:|
+| 3 of 4 | Allow | 101.073 / 111.934 | 92.995 / 100.078 |
+| 3 of 4 | Deny | 99.980 / 114.319 | 94.961 / 103.802 |
+| 5 of 7 | Allow | 211.851 / 242.865 | 192.894 / 227.911 |
+| 5 of 7 | Deny | 211.103 / 231.146 | 199.874 / 228.228 |
+
+Wire counts were unchanged. This experiment measures elapsed time for one client. It does not establish lower CPU usage or higher throughput under concurrent load.
