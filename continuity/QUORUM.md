@@ -59,6 +59,16 @@ Fix a ballot b acknowledged by an accept quorum. Consider any higher ballot c fo
 
 Two approvals are thus ordered by refinement even when their responses arrive out of order. This covers deterministic answers on the same fixed data. Actual execution, slot routing, input identity, side channels and all access paths remain host responsibilities.
 
+## Bounded check of the ordering argument
+
+The [executable model](tests/quorum_model.rs) explores three ordered ballots at four witnesses. One arbitrary witness can acknowledge every write, hide its state or replay any already issued lower proposal. The model enumerates successful prepares and accepts by the three correct witnesses in any order. It abstracts away failed writes, deadlines and cryptography. Each proposal adds a distinct symbolic fact so the checker can detect a missing ancestor even when two real questions would disclose the same information.
+
+For each lower ballot that can collect a quorum, every higher issued proposal must contain its entire ancestry. The model visited **31,308 distinct states** with a three-vote threshold and found no violation. As a negative control, reducing the threshold to two produced a violation. This checks a finite abstraction. It does not establish the correctness of unbounded executions or the RPC implementation.
+
+```sh
+cargo test --manifest-path continuity/Cargo.toml --locked --test quorum_model -- --nocapture
+```
+
 ## Using the Rust API
 
 Provision one independent [credential and authenticated transport](README.md#host-integration) per member. Save the ordered credentials outside the rollback domain before the first release. All devices must use those same bindings. The constructor accepts 4 through 16 members in the sizes listed above. It rejects duplicate database IDs, handles or encryption keys. The operator must ensure independent placement and pin the server identities.
