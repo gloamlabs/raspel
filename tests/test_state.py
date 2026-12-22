@@ -47,6 +47,30 @@ class State(unittest.TestCase):
         for words in ('', '-1 1 0 0', '1 2 0 0 0', f'{MAX+1} 2 0 0'):
             self.cli_state('eval', DEPOSIT, data=words, status=2)
 
+    def test_checked_fees_and_pinned_benchmark_boundaries(self):
+        src = FINANCE/'fee_bounds.ras'
+        price = MAX // 1_400_000
+        cap = 2**40 - 1
+        # The pinned v3.5 workload deliberately wraps the rounding adjustment
+        # and the reward. The independent example must never copy those zeros.
+        for inputs, field in [(f'12 0 1400000 1 32768 {price} 1 0 0 0', 3),
+                              (f'13 1 0 0 0 0 0 0 0 {MAX-2499}', 2)]:
+            result = self.cli_state('eval', FULL, data=inputs + ' 0'*6)
+            self.assertEqual(result.split()[field], '0')
+        for units, rate in [(0, MAX), (1, 1), (1_000_000, MAX),
+                            (1_400_000, price-1), (1_400_000, price),
+                            (1_400_000, price+1)]:
+            for tip, count in [(0, 48972), (cap-2501, 1), (cap-2500, 1),
+                               (cap-2499, 1), (MAX-2499, 1), (MAX, 48972)]:
+                words = f'{units} {rate} {tip} {count} 0 0'
+                fee = (units * rate + 999_999) // 1_000_000
+                reward = min(tip + count * 2500, cap)
+                self.assertEqual(self.cli_state('eval', src, data=words), f'{fee} {reward}')
+        for words in ('1400001 0 0 1', '1 1 1 0', '1 1 1 48973', f'1400000 {MAX} 0 1'):
+            self.cli_state('eval', src, data=words + ' 7 8', status=1)
+        for target in ('build', 'evm'):
+            self.cli_state(target, src, '-o', self.dir/target)
+
     def test_full_dispatch(self):
         data = '2 50 100 30 80 0 0 0 0 0 ' + f'{MAX} '*6
         self.assertEqual(self.cli_state('eval', FULL, data=data), '1 40 35 0 0 0')

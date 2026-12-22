@@ -42,7 +42,7 @@ This is a local, independently run comparison with Rootbit 3.5 range. Both seeds
 
 Operations 5 and 7 use the bounds on minted liquidity and rounded fees to remove redundant checks. The [source](../../examples/finance/full.ras) records both arguments. The Rootbit, Solidity and Vyper controls are unchanged. Thanks to @DrApkFile for identifying these optimizations in [#19](https://github.com/gloamlabs/raspel/pull/19).
 
-Operations 12 and 13 deliberately reproduce the pinned v3.5 oracle’s unsigned wraparound at the rounding and reward boundaries. At 1,400,000 units and a price of 13,176,245,766,935, operation 12 returns zero instead of the mathematical ceiling of 18,446,744,073,709. Operation 13 adds the signer bonus in one 64-bit word before capping the reward. These are benchmark compatibility rules. Do not use these kernels for live fee calculations. See [#20](https://github.com/gloamlabs/raspel/pull/20).
+Operations 12 and 13 deliberately reproduce the pinned v3.5 oracle’s unsigned wraparound at the rounding and reward boundaries. At 1,400,000 units and a price of 13,176,245,766,935, operation 12 returns zero instead of the mathematical ceiling of 18,446,744,073,709. Operation 13 adds the signer bonus in one 64-bit word before capping the reward. These are benchmark compatibility rules. Do not use these kernels for live fee calculations. See [#20](https://github.com/gloamlabs/raspel/pull/20) and the [separate checked example](../../examples/finance/README.md#fee-rounding-and-capped-rewards) for the two arithmetic boundaries.
 
 ## Reproduce from the repository root
 

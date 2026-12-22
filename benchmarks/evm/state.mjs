@@ -270,6 +270,14 @@ async function optimizedState() {
 try {
   await optimizedState();
   await deposits();
+  const fees = await deploy('fee bounds', 'examples/finance/fee_bounds.ras', 2);
+  const cap = (1n << 40n) - 1n;
+  await fees('rounding edge', encode(1400000n, max / 1400000n, max - 2499n, 1n),
+             [18446744073709n, cap]);
+  await fees('wide product', encode(1000000n, max, max, 48972n), [max, cap]);
+  await fees('fee overflow', encode(1400000n, max, 0n, 1n), null);
+  await fees('below cap', encode(1n, 1n, cap - 2501n, 1n), [1n, cap - 1n]);
+  await fees('wrong sender', encode(1n, 1n, 0n, 1n), null, other);
   await arithmetic();
   const original = 'examples/finance/full.ras';
   const unsigned = join(dir, 'unsigned.bin');

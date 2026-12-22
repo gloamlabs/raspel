@@ -1,0 +1,27 @@
+# Independent arithmetic example for the two boundary cases in #20.
+# Inputs are public. No token transfer or network fee is collected.
+public input units: U64;
+public input price: U64;
+public input tip: U64;
+public input signers: U64;
+public account out mut owned signer {
+    fee: U64;
+    reward: U64;
+}
+
+require units <= 1400000;
+# The four count fields in operation 13 sum to at most 12 + 3 * 16320.
+require signers >= 1;
+require signers <= 48972;
+
+# Use the full product and reject any final result outside U64.
+out.fee = muldiv_up(units, price, 1000000);
+
+# The bonus is at most 122430000. Compare before adding to a U64 tip.
+let cap = 1099511627775;
+let bonus = signers * 2500;
+if tip >= cap - bonus {
+    out.reward = cap;
+} else {
+    out.reward = tip + bonus;
+}

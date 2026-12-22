@@ -1,4 +1,4 @@
-"""Send signed local transactions to the compiled deposit example in LiteSVM."""
+"""Send signed local transactions to compiled public examples in LiteSVM."""
 import argparse
 from hashlib import sha256
 import json
@@ -19,7 +19,7 @@ MAX = 2**64 - 1
 PID = Pubkey(bytes([42]) * 32)
 
 
-def check(elf, quota=False):
+def check(elf, quota=False, fees=False):
     vm = LiteSVM().with_sigverify(True)
     payer = Keypair()
     funding = vm.airdrop(payer.pubkey(), 1_000_000_000)
@@ -37,7 +37,8 @@ def check(elf, quota=False):
         key = account.pubkey()
         before = vm.get_account(key)
         meta = AccountMeta(key, signer, writable)
-        instructions = [Instruction(PID, WORDS.pack(amount, limit), [meta]) for amount, limit in calls]
+        inputs = Struct("<4Q") if fees else WORDS
+        instructions = [Instruction(PID, inputs.pack(*args), [meta]) for args in calls]
         # Repeated deposits use the same data with a new blockhash.
         vm.expire_blockhash()
         keys = [payer, account] if signer else [payer]
@@ -56,6 +57,18 @@ def check(elf, quota=False):
             if error is not None or after != wanted:
                 raise RuntimeError(f"{name}: expected {wanted}, got {error}, {after}")
             tested[name] = list(WORDS.unpack(after.data))
+
+    if fees:
+        account = create(0, 0)
+        rate = MAX // 1_400_000
+        cap = 2**40 - 1
+        send("rounding edge", account, [(1_400_000, rate, MAX-2499, 1)],
+             expected=(18_446_744_073_709, cap))
+        send("wide product", account, [(1_000_000, MAX, MAX, 48972)], expected=(MAX, cap))
+        send("fee overflow", account, [(1_400_000, MAX, 0, 1)])
+        send("below cap", account, [(1, 1, cap-2501, 1)], expected=(1, cap-1))
+        send("missing signer", account, [(1, 1, 0, 1)], signer=False)
+        return tested
 
     if quota:
         relay = create(0, 0)
@@ -93,11 +106,13 @@ def check(elf, quota=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("elf", type=Path, help="compiled examples/finance/deposit.ras")
-    parser.add_argument('--quota', action='store_true', help='run the relay quota example instead')
+    parser.add_argument("elf", type=Path, help="compiled example ELF")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--fees', action='store_true', help='run the fee bounds example instead')
+    mode.add_argument('--quota', action='store_true', help='run the relay quota example instead')
     args = parser.parse_args()
     elf = args.elf.read_bytes()
-    print(json.dumps(dict(elf_sha256=sha256(elf).hexdigest(), tests=check(elf, args.quota)), indent=2))
+    print(json.dumps(dict(elf_sha256=sha256(elf).hexdigest(), tests=check(elf, args.quota, args.fees)), indent=2))
 
 
 if __name__ == "__main__":
