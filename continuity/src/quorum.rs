@@ -294,6 +294,27 @@ impl<'a> QuorumHistory<'a> {
     }
 
     fn advance<'m>(&mut self, candidate: &Candidate<'m>, enrolling: bool) -> Result<Committed<'m>> {
+        let id = self.id;
+        let revision = self.transition(enrolling, |prior| match prior {
+            None => candidate
+                .summary
+                .snapshot(id)
+                .map(Zeroizing::new)
+                .map_err(|_| Error::Invalid),
+            Some(frame) => candidate.join(id, frame),
+        })?;
+        Ok(Committed {
+            module: candidate.module,
+            revision,
+        })
+    }
+
+    // Only crate-owned, monotone transitions may construct an accepted frame.
+    pub(super) fn transition(
+        &mut self,
+        enrolling: bool,
+        apply: impl FnOnce(Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>>,
+    ) -> Result<u64> {
         let mut slots = self.read(enrolling)?;
         let exists = slots.iter().any(|(_, s)| s.accepted.is_some());
         if enrolling && exists {
@@ -318,12 +339,7 @@ impl<'a> QuorumHistory<'a> {
             .max_by_key(|a| a.ballot);
         let (revision, frame, denied) = match prior {
             None if enrolling => {
-                let first = Zeroizing::new(
-                    candidate
-                        .summary
-                        .snapshot(self.id)
-                        .map_err(|_| Error::Invalid)?,
-                );
+                let first = apply(None)?;
                 if first.len() > MAX_QUORUM_SNAPSHOT {
                     return Err(Error::Invalid);
                 }
@@ -332,7 +348,7 @@ impl<'a> QuorumHistory<'a> {
             None => return Err(Error::Missing),
             Some(old) => {
                 let revision = old.revision.checked_add(1).ok_or(Error::Exhausted)?;
-                match candidate.join(self.id, &old.frame) {
+                match apply(Some(&old.frame)) {
                     Ok(frame) if frame.len() <= MAX_QUORUM_SNAPSHOT => (revision, frame, false),
                     _ => (revision, old.frame.clone(), true),
                 }
@@ -350,10 +366,7 @@ impl<'a> QuorumHistory<'a> {
         if denied {
             return Err(Error::Denied);
         }
-        Ok(Committed {
-            module: candidate.module,
-            revision,
-        })
+        Ok(revision)
     }
 }
 

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./witness": { "types": "./dist/witness.d.ts", "import": "./dist/witness.js" },
     "./proof": { "types": "./dist/proof.d.ts", "import": "./dist/proof.js" },
     "./proof-worker.js": "./dist/proof-worker.js",
     "./proof.wasm": "./dist/proof.wasm",

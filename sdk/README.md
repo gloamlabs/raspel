@@ -159,3 +159,17 @@ const next = await admitCertifiedModule(session, sourceB, wasmB, proofB)
 Both calls return a compiled `WebAssembly.Module` only after the checkpoint commits. The dedicated worker verifies and compiles the new byte snapshot, then composes its summary with the latest IndexedDB state inside one read-write transaction. The caller owns input binding and recipient routing. The [fee example](../proof/COMPOSITION.md) deliberately rejects the second call.
 
 Keep this mode separate from source-based sessions. Missing or incompatible history, duplicate creation, changed policy, bad certificates, storage failures, exhausted proof limits and unsafe joins reject the promise. Never fall back to independent verification. The browser stores the policy, ID, symbolic regions and per-scope class labels. Same-origin scripts can read or modify these records. IndexedDB supplies local transaction ordering within one storage partition. It cannot prevent history deletion, rollback or separate devices starting independent histories. The [native witness client](../continuity/README.md) is a separate Rust admission path. The browser SDK does not use it.
+
+## Optional desktop witness for Boolean questions
+
+For new histories only, provision the [Rust companion](../continuity/PREDICATES.md) and a trusted Chrome extension before the first release. The worker and extension must both approve. Pin the extension ID in the application build. Pass only canonical 32-byte digests encoded as lowercase hex. No other SDK operation uses this transport.
+
+```ts
+import { admitWitnessedPredicate } from "@raspel/browser/witness"
+
+if (await admitWitnessedPredicate(sdk, { subjects, predicate }, pinnedExtensionId) !== true) {
+  throw new Error("Disclosure refused")
+}
+```
+
+Block on exceptions. Never fall back to local-only mode. A lost response or local failure after quorum commit can charge an unused question. This mode relies on a trusted application, companion and extension. A browser alone cannot reach the witnesses. Existing local histories cannot be automatically migrated.

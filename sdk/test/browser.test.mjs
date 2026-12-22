@@ -26,6 +26,7 @@ const assets = new Map([
   ["/proof.js", ["text/javascript", read("../dist/proof.js")]],
   ["/proof-worker.js", ["text/javascript", read("../dist/proof-worker.js")]],
   ["/proof.wasm", ["application/wasm", read("../dist/proof.wasm")]],
+  ["/witness.js", ["text/javascript", read("../dist/witness.js")]],
   ["/index.js", ["text/javascript", read("../dist/index.js")]],
   ["/worker.js", ["text/javascript", read("../dist/worker.js")]],
   ["/abort-proof.js", ["text/javascript", `
@@ -283,6 +284,48 @@ for (const engine of [chromium, webkit]) {
     await right.reload()
     assert.equal(await call(right, "admit", wallet, three), no)
     assert.equal(await call(right, "admit", wallet, two), ok)
+    // Exercise the real local worker and a controlled extension boundary.
+    const companion = await context.newPage()
+    await companion.goto(origin)
+    const results = await companion.evaluate(async () => {
+      const { Raspel } = await import("/index.js")
+      const { admitWitnessedPredicate } = await import("/witness.js")
+      const local = new Raspel("/worker.js")
+      const id = "a".repeat(32)
+      const config = { subjects: ["1".repeat(64)], predicate: "2".repeat(64), secret: "ignored" }
+      const requests = []
+      let mode = "allow"
+      const runtime = { async sendMessage(extensionId, request) {
+        if (extensionId !== id) throw new Error("wrong companion")
+        requests.push(request)
+        if (mode === "offline") throw new Error("offline")
+        return { version: 1, nonce: mode === "stale" ? requests[0].nonce : request.nonce,
+          allowed: mode === "invalid" ? "false" : mode !== "deny" }
+      } }
+      if (!globalThis.chrome) globalThis.chrome = {}
+      Object.defineProperty(globalThis.chrome, "runtime", { value: runtime })
+      const attempt = async (input = config) => {
+        try { return await admitWitnessedPredicate(local, input, id) } catch { return "blocked" }
+      }
+      const pending = attempt()
+      config.subjects[0] = "4".repeat(64)
+      const outcomes = [await pending]
+      config.subjects[0] = "1".repeat(64)
+      for (mode of ["deny", "offline", "invalid", "stale"]) outcomes.push(await attempt())
+      mode = "allow"
+      outcomes.push(await attempt({ ...config, predicate: "3".repeat(64) }))
+      outcomes.push(await attempt({ ...config, subjects: ["bad"] }))
+      return { outcomes, requests }
+    })
+    assert.deepEqual(results.outcomes, [true, false, "blocked", "blocked", "blocked", false, "blocked"])
+    assert.equal(results.requests.length, 6)
+    assert.equal(new Set(results.requests.map(r => r.nonce)).size, 6)
+    for (const req of results.requests) {
+      assert.deepEqual(Object.keys(req).sort(), ["nonce", "predicate", "subjects", "version"])
+      assert.deepEqual(req.subjects, ["1".repeat(64)])
+      assert.match(req.nonce, /^[0-9a-f]{64}$/)
+    }
+    await companion.close()
     const charge = (page, subjects, predicate) => call(page, "admitPredicate", { subjects, predicate })
     assert.equal(await charge(left, ["a", "b"], "p"), ok)
     assert.equal(await charge(right, ["b", "a"], "p"), ok)

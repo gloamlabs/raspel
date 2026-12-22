@@ -4,6 +4,8 @@
 //! See README.md for limitations, particularly whole-witness rollback.
 #![forbid(unsafe_code)]
 
+mod predicate;
+pub use predicate::PredicateHistory;
 mod quorum;
 mod sqlite;
 pub mod tls;

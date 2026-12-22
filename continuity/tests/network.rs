@@ -179,3 +179,74 @@ fn handshake_has_a_deadline() {
     ));
     assert!(start.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+fn native_predicate_bridge_restarts_and_blocks_after_two_outages() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut nodes = Vec::new();
+    let mut roster = String::new();
+    for i in 0..4 {
+        let dir = root.join(format!("host{i}"));
+        provision(&dir);
+        let id = Sqlite::create(&dir.join("store.db")).unwrap().id();
+        let client = root.join(i.to_string());
+        fs::rename(dir.join("client"), &client).unwrap();
+        fs::write(
+            client.join("session.bin"),
+            Credentials::generate(id).unwrap().as_secret_bytes(),
+        )
+        .unwrap();
+        let node = Node::launch(dir);
+        roster.push_str(&format!("{} {HOST}\n", node.addr));
+        nodes.push(node);
+    }
+    fs::write(root.join("members"), roster).unwrap();
+    let bridge = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_raspel-bridge"));
+        cmd.env("RASPEL_ROSTER", &root);
+        cmd
+    };
+    let admit = |group: &[u8], predicate: u8| {
+        let subjects = group
+            .iter()
+            .map(|s| format!("{s:02x}").repeat(32))
+            .collect::<Vec<_>>();
+        let nonce = "a0".repeat(32);
+        let req=serde_json::to_vec(&serde_json::json!({"version":1, "nonce":nonce,"subjects":subjects,"predicate":format!("{predicate:02x}").repeat(32)})).unwrap();
+        let mut child = bridge()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(&(req.len() as u32).to_ne_bytes()).unwrap();
+        input.write_all(&req).unwrap();
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        if !output.status.success() {
+            assert!(output.stdout.is_empty());
+            return None;
+        }
+        let (header, payload) = output.stdout.split_at(4);
+        assert_eq!(header, (payload.len() as u32).to_ne_bytes());
+        let answer: serde_json::Value = serde_json::from_slice(payload).unwrap();
+        assert_eq!(answer["version"], 1);
+        assert_eq!(answer["nonce"], nonce);
+        Some(answer["allowed"].as_bool().unwrap())
+    };
+    assert_eq!(admit(&[1, 2], 7), None);
+    assert!(bridge().arg("--enroll").status().unwrap().success());
+    assert_eq!(admit(&[1, 2], 7), Some(true));
+    assert!(!bridge().arg("--enroll").output().unwrap().status.success());
+    nodes[0].stop();
+    assert_eq!(admit(&[1, 2], 8), Some(false));
+    assert_eq!(admit(&[2, 3], 7), Some(false));
+    assert_eq!(admit(&[3], 8), Some(true));
+    assert_eq!(admit(&[2, 1], 7), Some(true));
+    assert_eq!(admit(&[1, 1], 7), None);
+    nodes[1].stop();
+    assert_eq!(admit(&[2, 1], 7), None);
+}
