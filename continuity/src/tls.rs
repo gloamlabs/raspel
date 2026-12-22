@@ -18,7 +18,11 @@ use std::{
 use zeroize::Zeroizing;
 
 type Cert = CertificateDer<'static>;
-const PROTOCOL: &[u8] = b"raspel-witness/1";
+const PROTOCOL: &[u8] = if super::SMALL_FIXTURE {
+    b"raspel-witness-lab-4k/1"
+} else {
+    b"raspel-witness/1"
+};
 
 struct Identity {
     roots: RootCertStore,

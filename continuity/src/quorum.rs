@@ -188,7 +188,12 @@ impl<'a> QuorumHistory<'a> {
         {
             return Err(Error::Invalid);
         }
-        let mut context = Zeroizing::new(b"raspel/continuity/quorum/v1".to_vec());
+        let domain: &[u8] = if super::SMALL_FIXTURE {
+            b"raspel/continuity/quorum/lab-4k/v1"
+        } else {
+            b"raspel/continuity/quorum/v1"
+        };
+        let mut context = Zeroizing::new(domain.to_vec());
         context.push(n as u8);
         for (i, key) in keys.iter().enumerate() {
             if keys[..i].iter().any(|k| {

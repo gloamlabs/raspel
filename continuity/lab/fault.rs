@@ -111,6 +111,7 @@ fn probe(root: &Path, liar: usize) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    eprintln!("Lab ciphertext bytes {}", raspel_continuity::SEALED_BYTES);
     let args = env::args().skip(1).collect::<Vec<_>>();
     let [mode, db, identity] = args.as_slice() else {
         return Err("expected mode, fixture store and TLS directory".into());

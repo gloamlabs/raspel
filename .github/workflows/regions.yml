@@ -36,7 +36,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check websockets==15.0.1
           flags=()
-          if [[ "$RASPEL_LAB" == byzantine ]]; then flags+=(--features fault-lab); fi
+          if [[ "$RASPEL_LAB" == byzantine ]]; then
+            flags+=(--features fault-lab)
+            export RASPEL_LAB_4K=1
+          fi
           cargo build --manifest-path continuity/Cargo.toml --release --locked --bins "${flags[@]}"
       - name: Open temporary relay for pinned TLS
         if: matrix.slot != 'client'

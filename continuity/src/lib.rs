@@ -15,7 +15,7 @@ pub use sqlite::Sqlite;
 pub use wire::{serve, Channel};
 
 use chacha20poly1305::{aead::AeadInPlace, KeyInit, XChaCha20Poly1305, XNonce};
-use raspel_proof::{Summary, MAX_SNAPSHOT};
+use raspel_proof::Summary;
 use std::fmt;
 use zeroize::Zeroizing;
 
@@ -23,10 +23,26 @@ pub type WitnessId = [u8; 32];
 pub type Handle = [u8; 32];
 const NONCE: usize = 24;
 const TAG: usize = 16;
+// Separate build for disposable, bandwidth-constrained CI. Neither a
+// feature alone nor a runtime setting can change the production format.
+const SMALL_FIXTURE: bool = cfg!(feature = "fault-lab")
+    && matches!(
+        option_env!("RASPEL_LAB_4K"),
+        Some(value) if matches!(value.as_bytes(), b"1")
+    );
+const MAX_SNAPSHOT: usize = if SMALL_FIXTURE {
+    4096
+} else {
+    raspel_proof::MAX_SNAPSHOT
+};
 const PLAIN: usize = 4 + MAX_SNAPSHOT;
 /// Fixed ciphertext length including the authentication tag.
 pub const SEALED_BYTES: usize = PLAIN + TAG;
-const DOMAIN: &[u8] = b"raspel/continuity/v1";
+const DOMAIN: &[u8] = if SMALL_FIXTURE {
+    b"raspel/continuity/lab-4k/v1"
+} else {
+    b"raspel/continuity/v1"
+};
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

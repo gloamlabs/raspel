@@ -4,7 +4,11 @@
 use super::{random, Error, Handle, Head, Record, Result, Witness, WitnessId, SEALED_BYTES};
 use std::io::{Read, Write};
 
-const MAGIC: &[u8; 5] = b"RSPW\x01";
+const MAGIC: &[u8; 5] = if super::SMALL_FIXTURE {
+    b"RSPL\x01"
+} else {
+    b"RSPW\x01"
+};
 const LOAD: u8 = 1;
 const INSERT: u8 = 2;
 const UPDATE: u8 = 3;

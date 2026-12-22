@@ -322,7 +322,12 @@ fn real_stdio_authority_survives_process_kill_after_ack() {
 #[test]
 fn broken_channel_cannot_be_reused() {
     let (_dir, mut db, key) = fixture();
-    let mut wrong = b"RSPW\x01".to_vec();
+    let magic = if SEALED_BYTES == 4116 {
+        b"RSPL\x01"
+    } else {
+        b"RSPW\x01"
+    };
+    let mut wrong = magic.to_vec();
     wrong.extend([0; 32]);
     let mut client = Channel::new(&wrong[..], Vec::new());
     assert_eq!(
@@ -334,7 +339,7 @@ fn broken_channel_cannot_be_reused() {
         Some(Error::Unavailable)
     );
     assert_eq!(
-        serve(&mut db, &b"RSPW\x01\x02"[..], Vec::new()),
+        serve(&mut db, &[magic.as_slice(), &[2]].concat()[..], Vec::new()),
         Err(Error::Unavailable)
     );
     assert_eq!(
