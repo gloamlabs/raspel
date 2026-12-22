@@ -6,6 +6,25 @@ import re
 import sys
 
 
+def normalize(lines):
+    # gh sometimes returns the whole job under UNKNOWN STEP. Use only the
+    # runner provisioning group and the exact lab command, never another step.
+    phase = {}
+    for line in lines:
+        parts = line.split("\t", 2)
+        if len(parts) == 3 and parts[1] == "UNKNOWN STEP":
+            job, _, body = parts
+            if "##[group]" in body:
+                group = body.split("##[group]", 1)[1].strip()
+                phase[job] = {
+                    "Runner Image Provisioner": "Set up job",
+                    'Run "$RUNNER_TEMP/venv/bin/python" -u continuity/lab/regions.py run': "Exercise the distributed quorum",
+                }.get(group)
+            if phase.get(job):
+                line = f"{job}\t{phase[job]}\t{body}"
+        yield line
+
+
 def placement(lines):
     fields = {}
     cases = []

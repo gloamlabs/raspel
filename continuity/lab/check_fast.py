@@ -7,7 +7,7 @@ import sys
 from collections import Counter
 
 from fast import schedule, steps
-from placement import check_regions, placement
+from placement import check_regions, normalize, placement
 
 EVENTS = [
     "enrollment replay",
@@ -52,6 +52,7 @@ def check_cases(cases):
 
 
 def check(lines):
+    lines = list(normalize(lines))
     fields, cases, _ = placement(lines)
     check_cases(cases)
     for i in range(4):

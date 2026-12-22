@@ -1,0 +1,733 @@
+{
+  "source": "https://github.com/gloamlabs/raspel/actions/runs/51137156123/attempts/1",
+  "commit": "314546292d406b959f7ace1cae078e295e95bbde",
+  "scope": "Four workers across three distinct witness regions. Slots 2 and 3 shared northcentralus. Excluded from four-region measurements.",
+  "ciphertext_bytes": 1048596,
+  "locations": {
+    "slot-0": [
+      "Azure",
+      "westus2"
+    ],
+    "slot-1": [
+      "Azure",
+      "eastus2"
+    ],
+    "slot-2": [
+      "Azure",
+      "northcentralus"
+    ],
+    "slot-3": [
+      "Azure",
+      "northcentralus"
+    ],
+    "slot-client": [
+      "Azure",
+      "eastus"
+    ]
+  },
+  "events_verified": 88,
+  "comparison": [
+    {
+      "case": "lying acknowledgment",
+      "baseline_median_ms": 1830.55,
+      "fast_median_ms": 1908.5,
+      "speedup": 0.959
+    },
+    {
+      "case": "one current honest copy",
+      "baseline_median_ms": 2331.05,
+      "fast_median_ms": 2349.55,
+      "speedup": 0.992
+    },
+    {
+      "case": "invalid plus outage",
+      "baseline_median_ms": 678.75,
+      "fast_median_ms": 683.35,
+      "speedup": 0.993
+    },
+    {
+      "case": "healthy repeat",
+      "baseline_median_ms": 2248.5,
+      "fast_median_ms": 1716.25,
+      "speedup": 1.31
+    },
+    {
+      "case": "withheld read",
+      "baseline_median_ms": 6814.2,
+      "fast_median_ms": 1813.1,
+      "speedup": 3.758
+    },
+    {
+      "case": "withheld prepare",
+      "baseline_median_ms": 6992.45,
+      "fast_median_ms": 2410.15,
+      "speedup": 2.901
+    },
+    {
+      "case": "withheld accept",
+      "baseline_median_ms": 7272.7,
+      "fast_median_ms": 2433.15,
+      "speedup": 2.989
+    },
+    {
+      "case": "withheld accept plus outage",
+      "baseline_median_ms": 7063.3,
+      "fast_median_ms": 6998.0,
+      "speedup": 1.009
+    },
+    {
+      "case": "changed after recovery",
+      "baseline_median_ms": 2498.45,
+      "fast_median_ms": 2290.65,
+      "speedup": 1.091
+    },
+    {
+      "case": "repeat after recovery",
+      "baseline_median_ms": 1989.15,
+      "fast_median_ms": 1881.75,
+      "speedup": 1.057
+    }
+  ],
+  "decisions": [
+    {
+      "case": "lying acknowledgment",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2308.2
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2322.2
+    },
+    {
+      "case": "invalid plus outage",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 652.0
+    },
+    {
+      "case": "healthy repeat",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2285.3
+    },
+    {
+      "case": "withheld read",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 7003.8
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 7040.5
+    },
+    {
+      "case": "withheld accept",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 7265.9
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 7134.7
+    },
+    {
+      "case": "changed after recovery",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2476.5
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 0,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2105.2
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1888.6
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2294.3
+    },
+    {
+      "case": "invalid plus outage",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 702.7
+    },
+    {
+      "case": "healthy repeat",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1445.5
+    },
+    {
+      "case": "withheld read",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2322.6
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2357.1
+    },
+    {
+      "case": "withheld accept",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2472.6
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 6966.2
+    },
+    {
+      "case": "changed after recovery",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2591.2
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 0,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2014.9
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2201.0
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2175.0
+    },
+    {
+      "case": "invalid plus outage",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 565.0
+    },
+    {
+      "case": "healthy repeat",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1621.5
+    },
+    {
+      "case": "withheld read",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1814.2
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2582.2
+    },
+    {
+      "case": "withheld accept",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2549.7
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 7029.8
+    },
+    {
+      "case": "changed after recovery",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2233.1
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 1,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1772.0
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1919.4
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2019.7
+    },
+    {
+      "case": "invalid plus outage",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 705.5
+    },
+    {
+      "case": "healthy repeat",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2330.8
+    },
+    {
+      "case": "withheld read",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 6658.8
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 6944.4
+    },
+    {
+      "case": "withheld accept",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 7279.5
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 6921.5
+    },
+    {
+      "case": "changed after recovery",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2438.1
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 1,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1871.2
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1741.7
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2339.9
+    },
+    {
+      "case": "invalid plus outage",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 589.3
+    },
+    {
+      "case": "healthy repeat",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2211.7
+    },
+    {
+      "case": "withheld read",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 6606.5
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 7160.4
+    },
+    {
+      "case": "withheld accept",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 7070.8
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 7280.5
+    },
+    {
+      "case": "changed after recovery",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2521.4
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 2,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1959.3
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1928.4
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2404.8
+    },
+    {
+      "case": "invalid plus outage",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 664.6
+    },
+    {
+      "case": "healthy repeat",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2003.8
+    },
+    {
+      "case": "withheld read",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1585.8
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2199.5
+    },
+    {
+      "case": "withheld accept",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2302.7
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 7385.1
+    },
+    {
+      "case": "changed after recovery",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2284.0
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 2,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1991.5
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1828.7
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2566.0
+    },
+    {
+      "case": "invalid plus outage",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 702.1
+    },
+    {
+      "case": "healthy repeat",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1811.0
+    },
+    {
+      "case": "withheld read",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1812.0
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2463.2
+    },
+    {
+      "case": "withheld accept",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2393.7
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 6899.0
+    },
+    {
+      "case": "changed after recovery",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2297.3
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 3,
+      "fast": true,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1650.1
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1655.1
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2440.4
+    },
+    {
+      "case": "invalid plus outage",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 756.2
+    },
+    {
+      "case": "healthy repeat",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2062.6
+    },
+    {
+      "case": "withheld read",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 6969.6
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 6896.0
+    },
+    {
+      "case": "withheld accept",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 7333.2
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 6991.9
+    },
+    {
+      "case": "changed after recovery",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2520.4
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 3,
+      "fast": false,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2019.0
+    }
+  ]
+}
