@@ -39,7 +39,7 @@ The design draws on [Malkhi and Reiter's Byzantine quorum systems](https://peopl
 
 A **ballot** orders attempts across devices. It contains a 64-bit counter and a fresh 192-bit random tie breaker. Ballot uniqueness depends on trustworthy OS randomness across devices and restores. A **logical revision** counts transitions on the adopted history, including denials and possibly unused charges. A **physical revision** counts successful writes at one witness. Physical revisions can differ across witnesses. Neither revision selects a winner.
 
-1. **Read.** Contact the whole roster. Authenticate each record before interpreting its contents. A missing slot is an empty participant. Malformed responses, failed requests and timeouts contribute no vote. Require at least q usable replies. Enrollment refuses an observed accepted history. Ordinary admission requires an existing accepted history.
+1. **Read.** By default, contact the whole roster. With the optional encrypted cache, read only the missing positions. Authenticate each record before interpreting its contents. A missing slot is an empty participant. Malformed responses, failed requests and timeouts contribute no vote. Require at least q usable replies. Enrollment refuses an observed accepted history. Ordinary admission requires an existing accepted history.
 2. **Prepare.** Pick a ballot above every authenticated promise read. At each member, conditionally replace the exact observed head with a fresh encryption of that promise and the member's previous accepted ballot and checkpoint. Empty slots use create-only insertion. If the read was stale the compare-and-set fails. Require q successful writes. Only those members participate in the next phase.
 3. **Adopt and check.** Among successful promises select the greatest authenticated **accepted ballot**. A single such record can carry the only surviving evidence of a prior release in this quorum. Check the independently verified candidate against that checkpoint using [partition composition](../proof/COMPOSITION.md). On refusal retain the old partition. Explicit enrollment alone may start without an accepted value.
 4. **Accept.** Encrypt the resulting checkpoint separately for each prepared member. Replace only the exact promise head, including its nonce. A concurrent higher promise invalidates that write. Require q acknowledgments for this attempt before returning a decision. Only an approved join returns the borrowed, verified Wasm bytes to the trusted host.
@@ -89,33 +89,56 @@ Each client runs one bounded worker queue per member. A round sends at most one 
 
 On any error withhold execution. On `NoQuorum` retry admission with a new ballot after connectivity or contention improves. Reconnect failed transports using the identical roster. Never generate fresh credentials, lower the threshold or switch to another history mode. A partially completed first enrollment can leave a charge. Investigate missing history separately. There is no migration from single, paired or browser-only sessions in this release.
 
+### Reuse encrypted predecessors
+
+For a long-lived client with little write contention, enable the cache when creating the session.
+
+```rust
+let mut history = QuorumHistory::new(&keys, "wallet", endpoints, timeout)?
+    .with_encrypted_cache();
+```
+
+After a successful accept quorum the client keeps its own encrypted outgoing records for the acknowledging positions, at most one per member in memory. This applies to both approvals and denials. The next admission consumes these records, authenticates them again and reads any missing positions normally. Enrollment always performs the full read. No cached record grants permission to execute.
+
+A cached record predicts an earlier head. A successful prepare still requires a live conditional write against its exact revision and nonce. For a correct member that succeeds, the cached predecessor must have remained current until the write. The same promise and intersection argument applies. A concurrent writer can invalidate enough predictions to produce `NoQuorum`. An unsuccessful round discards all predictions. The next attempt reads the full roster. Clients that frequently contend may prefer the default mode.
+
+The memory cost is about 1 MiB per member. Witnesses can see when a read is skipped and infer reuse of a session. Both decision paths preserve the same two padded writes and both require fresh prepare and accept quorums. The cache is opt-in and needs no changes to the server or database.
+
 ## Privacy and cost
 
 Each witness sees its own stable random handle, database identifier, local revision and nonce, request types, traffic volume and timing. Distinct random keys, nonces and handles prevent direct ciphertext matching across witnesses. Operators can still correlate connections and timing. Malicious behavior can cause outages or conservative overcharging. The protocol does not hide participation, provide anonymity or make the host constant-time.
 
 The client uses the existing [XChaCha20-Poly1305 implementation](https://docs.rs/chacha20poly1305/0.10.1/chacha20poly1305/) under a separate quorum domain. Associated data locally binds the ordered database IDs and handles, member index, session ID and physical revision. The ciphertext includes the promised and accepted ballots, logical revision and checkpoint. The 72-byte header leaves **1,048,504 bytes** for a summary. A larger join is refused. When storage succeeds, both approval and denial use the same sequence of padded writes. Invalid candidates and unavailable quorums can stop earlier.
 
-Each reachable, initialized witness transfers one read and two writes of 1,048,596 ciphertext bytes apiece per normal attempt. Four healthy witnesses transfer about 12 MiB plus framing. Storage is one current record per member per handle. The verifier retains the existing bounds on symbolic regions and composition work. This version favors simple traffic padding over bandwidth efficiency.
+By default, each reachable, initialized witness transfers one read and two writes of 1,048,596 ciphertext bytes apiece per normal attempt. Four healthy witnesses transfer about 12 MiB plus framing. Storage is one current record per member per handle. The verifier retains the existing bounds on symbolic regions and composition work. This version favors simple traffic padding over bandwidth efficiency.
 
 ### Measure admission traffic and latency
 
-The [synthetic benchmark](examples/quorum_bench.rs) runs the RPC codec over local Unix sockets with one temporary SQLite database per member. It counts actual bytes in each direction at the client, including RPC framing. Every reachable member must transfer the same number of bytes in each direction across both outcomes. The timer covers `admit`, including encryption, all three communication rounds and SQLite commits. Setup, certificate generation, independent verification, enrollment and a warm-up pair are excluded.
+The [synthetic benchmark](examples/quorum_bench.rs) runs the RPC codec over local Unix sockets with one temporary SQLite database per member. It counts actual bytes in each direction at the client, including RPC framing. Every reachable member must transfer the same number of bytes in each direction across both outcomes. The timer covers `admit`, including encryption, the communication rounds and SQLite commits. Setup, certificate generation, independent verification, enrollment and a warm-up pair are excluded.
 
 ```sh
 cd continuity
 cargo run --locked --release --example quorum_bench -- 20 4
 cargo run --locked --release --example quorum_bench -- 20 7
+cargo run --locked --release --example quorum_bench -- 20 4 --cached
+cargo run --locked --release --example quorum_bench -- 20 7 --cached
 ```
 
-The first argument is the number of measured pairs and the second is the roster size. Each pair repeats the safe query and attempts the incompatible query in alternating order. The harness verifies the decision and checks the logical revision on approvals. CI runs a single pair as a traffic and correctness check without timing thresholds.
+The first argument is the number of measured pairs and the second is the roster size. Each pair repeats the safe query and attempts the incompatible query in alternating order. The harness verifies the decision and checks the logical revision on approvals. CI runs one pair per mode and checks the exact byte counts against the RPC format without imposing timing thresholds.
 
-One local baseline on an Apple M5 Pro running macOS with Rust 1.97.1, release build, all members healthy, 20 samples per row. The values are nearest-rank percentiles. Bytes are totals per admission across the roster.
+One local comparison on an Apple M5 Pro running macOS with Rust 1.97.1, release build, all members healthy, 20 samples per row. The values are nearest-rank percentiles. Bytes are totals per admission across the roster. The cache is warm for every measured cached admission.
 
-| Votes | Decision | Sent bytes | Received bytes | p50 ms | p95 ms |
-|---|---|---:|---:|---:|---:|
-| 3 of 4 | Allow | 8,390,504 | 4,195,224 | 102.980 | 107.954 |
-| 3 of 4 | Deny | 8,390,504 | 4,195,224 | 101.100 | 113.017 |
-| 5 of 7 | Allow | 14,683,382 | 7,341,642 | 214.999 | 243.448 |
-| 5 of 7 | Deny | 14,683,382 | 7,341,642 | 222.391 | 238.617 |
+| Votes | Cache | Decision | Sent bytes | Received bytes | p50 ms | p95 ms |
+|---|---|---|---:|---:|---:|---:|
+| 3 of 4 | Off | Allow | 8,390,504 | 4,195,224 | 109.149 | 120.050 |
+| 3 of 4 | Off | Deny | 8,390,504 | 4,195,224 | 104.933 | 117.910 |
+| 3 of 4 | On | Allow | 8,390,096 | 560 | 110.051 | 122.930 |
+| 3 of 4 | On | Deny | 8,390,096 | 560 | 104.175 | 119.897 |
+| 5 of 7 | Off | Allow | 14,683,382 | 7,341,642 | 222.850 | 284.958 |
+| 5 of 7 | Off | Deny | 14,683,382 | 7,341,642 | 235.328 | 282.300 |
+| 5 of 7 | On | Allow | 14,682,668 | 980 | 207.100 | 239.287 |
+| 5 of 7 | On | Deny | 14,682,668 | 980 | 213.771 | 229.011 |
+
+Four warm entries removed one round and reduced traffic from 12,585,728 to 8,390,656 bytes per admission, about one third. Local median approval latency was slightly higher with four witnesses and lower with seven. The bandwidth reduction does not guarantee a latency improvement.
 
 This measures a single host and filesystem. WAN latency, transport encryption, contention and operator failures are outside the experiment. Equal byte counts do not imply indistinguishable timing. Small sample counts make the tail estimates sensitive to individual runs.

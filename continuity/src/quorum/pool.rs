@@ -10,7 +10,7 @@ pub(super) enum Op {
 }
 pub(super) enum Reply {
     Loaded(Option<Record>),
-    Stored,
+    Stored(Record),
 }
 
 struct Job {
@@ -50,9 +50,9 @@ impl Pool {
                                 Err(Error::Missing) => Ok(Reply::Loaded(None)),
                                 Err(e) => Err(e),
                             },
-                            Op::Write(old, next) => {
-                                node.commit(db, handle, old, &next).map(|()| Reply::Stored)
-                            }
+                            Op::Write(old, next) => node
+                                .commit(db, handle, old, &next)
+                                .map(|()| Reply::Stored(next)),
                         };
                         let _ = job.tx.send((i, result));
                     }

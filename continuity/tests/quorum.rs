@@ -35,6 +35,7 @@ enum Fault {
 #[derive(Default)]
 struct State {
     fault: Fault,
+    loads: usize,
     record: Option<Record>,
     writes: Vec<(Head, usize)>,
 }
@@ -50,7 +51,8 @@ impl Node {
 }
 impl Witness for Node {
     fn load(&mut self, _: WitnessId, _: Handle) -> Result<Record, Error> {
-        let s = self.0.lock().unwrap();
+        let mut s = self.0.lock().unwrap();
+        s.loads += 1;
         if matches!(s.fault, Fault::Offline) {
             return Err(Error::Unavailable);
         }
@@ -467,4 +469,81 @@ fn stdio_cluster_handles_process_loss_and_catches_up_after_restart() {
             assert!(child.wait().unwrap().success());
         }
     }
+}
+
+#[test]
+fn cached_approval_and_denial_keep_both_live_writes_and_skip_only_reads() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = session(&keys, &nodes).with_encrypted_cache();
+    let a = certify(POLICY, A).unwrap();
+    let b = certify(POLICY, B).unwrap();
+    let _ = h.start(&candidate(A, &a)).unwrap();
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    assert_eq!(h.admit(&candidate(A, &a)).unwrap().revision(), 3);
+    for n in &nodes {
+        let s = n.0.lock().unwrap();
+        assert_eq!(s.loads, 1);
+        assert_eq!(s.writes.len(), 6);
+        assert!(s.writes.iter().all(|(_, size)| *size == SEALED_BYTES));
+    }
+    // Explicit enrollment never trusts a cached response.
+    assert_eq!(h.start(&candidate(B, &b)).err(), Some(Error::Conflict));
+    assert!(nodes.iter().all(|n| n.0.lock().unwrap().loads == 2));
+}
+
+#[test]
+fn stale_cache_cannot_override_a_different_clients_charge() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut stale = session(&keys, &nodes).with_encrypted_cache();
+    enroll(&mut stale);
+    let a = certify(POLICY, A).unwrap();
+    let b = certify(POLICY, B).unwrap();
+    nodes[0].set(Fault::Lie);
+    nodes[1].set(Fault::Offline);
+    let mut other = session(&keys, &nodes);
+    assert_eq!(other.admit(&candidate(A, &a)).unwrap().revision(), 2);
+    nodes[1].set(Fault::None);
+    // Stale client has four encrypted records, one live liar, and only one
+    // matching honest predecessor. Neither stale cache nor liar can vote twice.
+    assert_eq!(stale.admit(&candidate(B, &b)).err(), Some(Error::NoQuorum));
+    assert!(nodes.iter().all(|n| n.0.lock().unwrap().loads == 2));
+    assert_eq!(stale.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    assert!(nodes.iter().all(|n| n.0.lock().unwrap().loads == 3));
+}
+
+#[test]
+fn partial_cache_reads_only_missing_members_and_catches_up_returning_nodes() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    nodes[0].set(Fault::Offline);
+    let mut h = session(&keys, &nodes).with_encrypted_cache();
+    let a = certify(POLICY, A).unwrap();
+    let b = certify(POLICY, B).unwrap();
+    let _ = h.start(&candidate(A, &a)).unwrap();
+    nodes[0].set(Fault::None);
+    nodes[1].set(Fault::Offline);
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    nodes[1].set(Fault::None);
+    assert_eq!(h.admit(&candidate(A, &a)).unwrap().revision(), 3);
+    assert_eq!(
+        nodes.each_ref().map(|n| n.0.lock().unwrap().loads),
+        [2, 2, 1, 1]
+    );
+}
+
+#[test]
+fn lost_cached_accept_acknowledgments_force_a_full_read_on_retry() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = session(&keys, &nodes).with_encrypted_cache();
+    enroll(&mut h);
+    let a = certify(POLICY, A).unwrap();
+    let b = certify(POLICY, B).unwrap();
+    nodes[0].set(Fault::LoseAck(4));
+    nodes[1].set(Fault::LoseAck(4));
+    assert_eq!(h.admit(&candidate(A, &a)).err(), Some(Error::NoQuorum));
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    assert!(nodes.iter().all(|n| n.0.lock().unwrap().loads == 2));
 }

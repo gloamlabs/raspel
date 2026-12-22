@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod local {
     use raspel::api::certify;
     use raspel_continuity::{
-        serve, Candidate, Channel, Credentials, Error, QuorumHistory, Sqlite, Witness,
+        serve, Candidate, Channel, Credentials, Error, QuorumHistory, Sqlite, Witness, SEALED_BYTES,
     };
     use std::{
         io::{self, Read, Write},
@@ -61,11 +61,16 @@ mod local {
         let mut args = std::env::args().skip(1);
         let pairs: usize = args.next().as_deref().unwrap_or("20").parse()?;
         let n: usize = args.next().as_deref().unwrap_or("4").parse()?;
+        let option = args.next();
+        let cached = option.as_deref() == Some("--cached");
         if !(1..=1000).contains(&pairs)
+            || (option.is_some() && !cached)
             || !matches!(n, 4 | 7 | 10 | 13 | 16)
             || args.next().is_some()
         {
-            return Err("usage: quorum_bench [pairs 1..1000] [members 4|7|10|13|16]".into());
+            return Err(
+                "usage: quorum_bench [pairs 1..1000] [members 4|7|10|13|16] [--cached]".into(),
+            );
         }
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)?;
         let mut keys = Vec::new();
@@ -92,6 +97,9 @@ mod local {
             meters.push((sent, received));
         }
         let mut h = QuorumHistory::new(&keys, "synthetic", nodes, deadline)?;
+        if cached {
+            h = h.with_encrypted_cache();
+        }
         let a = certify(POLICY, A)?;
         let b = certify(POLICY, B)?;
         let allow = Candidate::verify(POLICY, A, &a.wasm, &a.proof)?;
@@ -99,6 +107,14 @@ mod local {
         assert_eq!(h.start(&allow)?.revision(), 1);
         let mut revision = 1;
         let mut times = [Vec::with_capacity(pairs), Vec::with_capacity(pairs)];
+        // RSPW v1 has a 102-byte request prefix and 38-byte response
+        // prefix. An update sends two heads and receives one (32 B each).
+        let body = SEALED_BYTES as u64;
+        let mut expected = (2 * (102 + 64 + body), 2 * (38 + 32));
+        if !cached {
+            expected.0 += 102;
+            expected.1 += 38 + 32 + body;
+        }
         let mut bytes = None;
         // Warm up both paths. Reverse order every pair to balance position.
         for pair in 0..=pairs {
@@ -122,7 +138,7 @@ mod local {
                 // No silently skipped member or variable-size denial.
                 for (tx, rx) in &meters {
                     let count = (tx.load(Relaxed), rx.load(Relaxed));
-                    assert!(count.0 > 0 && count.1 > 0);
+                    assert_eq!(count, expected);
                     assert_eq!(*bytes.get_or_insert(count), count);
                 }
                 if pair > 0 {
@@ -136,11 +152,13 @@ mod local {
             server.join().map_err(|_| "witness panicked")??;
         }
         let (tx, rx) = bytes.unwrap();
-        println!("members,threshold,decision,samples,sent_bytes,received_bytes,p50_ms,p95_ms");
+        println!(
+            "members,threshold,decision,samples,sent_bytes,received_bytes,p50_ms,p95_ms,cached"
+        );
         for (decision, mut samples) in ["allow", "deny"].into_iter().zip(times) {
             samples.sort_unstable();
             println!(
-                "{n},{threshold},{decision},{pairs},{},{},{:.3},{:.3}",
+                "{n},{threshold},{decision},{pairs},{},{},{:.3},{:.3},{cached}",
                 tx * n as u64,
                 rx * n as u64,
                 percentile_ms(&samples, 50),

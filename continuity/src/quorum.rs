@@ -100,6 +100,9 @@ pub struct QuorumHistory<'a> {
     context: Zeroizing<Vec<u8>>,
     pool: Pool,
     required: usize,
+    // Successful accept writes only. These are candidate predecessors,
+    // never votes. Each entry is consumed by the very next attempt.
+    cache: Option<Vec<(usize, Record)>>,
 }
 
 impl<'a> QuorumHistory<'a> {
@@ -137,7 +140,16 @@ impl<'a> QuorumHistory<'a> {
             context,
             pool: Pool::new(keys, witnesses, timeout)?,
             required: 2 * (n / 3) + 1,
+            cache: None,
         })
+    }
+
+    /// Retain one encrypted record per acknowledging member in RAM.
+    /// The next prepare still requires fresh compare-and-set acknowledgments.
+    /// Another writer can cause NoQuorum. Retry to read fresh records.
+    pub fn with_encrypted_cache(mut self) -> Self {
+        self.cache = Some(Vec::new());
+        self
     }
 
     pub fn threshold(&self) -> usize {
@@ -151,10 +163,24 @@ impl<'a> QuorumHistory<'a> {
         bytes
     }
 
-    fn read(&self) -> Result<Vec<(usize, Slot)>> {
-        let jobs = (0..self.keys.len()).map(|i| (i, Op::Read)).collect();
+    fn read(&mut self, enrolling: bool) -> Result<Vec<(usize, Slot)>> {
+        let mut replies = Vec::new();
+        let mut cached = [false; MAX_MEMBERS];
+        if let Some(cache) = &mut self.cache {
+            for (i, record) in cache.drain(..) {
+                if !enrolling {
+                    cached[i] = true;
+                    replies.push((i, Reply::Loaded(Some(record))));
+                }
+            }
+        }
+        let jobs = (0..self.keys.len())
+            .filter(|i| !cached[*i])
+            .map(|i| (i, Op::Read))
+            .collect();
+        replies.extend(self.pool.run(jobs)?);
         let mut slots = Vec::new();
-        for (i, reply) in self.pool.run(jobs)? {
+        for (i, reply) in replies {
             match reply {
                 Reply::Loaded(None) => slots.push((i, Slot::default())),
                 Reply::Loaded(Some(record)) => {
@@ -172,7 +198,7 @@ impl<'a> QuorumHistory<'a> {
                         slots.push((i, slot));
                     }
                 }
-                Reply::Stored => return Err(Error::Integrity),
+                Reply::Stored(_) => return Err(Error::Integrity),
             }
         }
         if slots.len() < self.required {
@@ -184,7 +210,7 @@ impl<'a> QuorumHistory<'a> {
     // Every phase sends at most one job per roster position. A successful
     // CAS ties that member's earlier read to the acknowledged transition.
     fn write(
-        &self,
+        &mut self,
         slots: &mut Vec<(usize, Slot)>,
         ballot: Ballot,
         proposal: Option<&Accepted>,
@@ -197,14 +223,23 @@ impl<'a> QuorumHistory<'a> {
             jobs.push((*i, Op::Write(s.head.replace(next.head), next)));
         }
         let mut stored = [false; MAX_MEMBERS];
+        let mut pending = Vec::new();
         for (i, reply) in self.pool.run(jobs)? {
-            if matches!(reply, Reply::Stored) {
+            if let Reply::Stored(record) = reply {
                 stored[i] = true;
+                if proposal.is_some() && self.cache.is_some() {
+                    pending.push((i, record));
+                }
             }
         }
         slots.retain(|(i, _)| stored[*i]);
         if slots.len() < self.required {
             return Err(Error::NoQuorum);
+        }
+        // Keep ciphertexts only after a complete accept quorum. A failed
+        // phase leaves the cache empty, forcing a fresh read on retry.
+        if let (Some(cache), Some(_)) = (&mut self.cache, proposal) {
+            *cache = pending;
         }
         Ok(())
     }
@@ -214,13 +249,13 @@ impl<'a> QuorumHistory<'a> {
         self.advance(candidate, true)
     }
 
-    /// Every retry obtains a new ballot and reads the full roster again.
+    /// Every attempt requires a fresh ballot and two live write quorums.
     pub fn admit<'m>(&mut self, candidate: &Candidate<'m>) -> Result<Committed<'m>> {
         self.advance(candidate, false)
     }
 
     fn advance<'m>(&mut self, candidate: &Candidate<'m>, enrolling: bool) -> Result<Committed<'m>> {
-        let mut slots = self.read()?;
+        let mut slots = self.read(enrolling)?;
         let exists = slots.iter().any(|(_, s)| s.accepted.is_some());
         if enrolling && exists {
             return Err(Error::Conflict);

@@ -50,6 +50,7 @@ jobs:
           cargo run --locked --offline --example fees
           cargo run --locked --offline --example quorum
           cargo run --locked --offline --example quorum_bench -- 1 4
+          cargo run --locked --offline --example quorum_bench -- 1 4 --cached
       - name: Test the compiler and local runtime
         run: |
           cargo test --manifest-path proof/Cargo.toml --locked --offline
