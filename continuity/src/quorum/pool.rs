@@ -2,7 +2,14 @@
 //! A slow RPC can outlive its round. CAS still applies, and a late reply
 //! has no route into the next round's fresh response channel.
 use super::*;
-use std::{sync::mpsc, thread, time::Instant};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+    time::Instant,
+};
 
 pub(super) enum Op {
     Read,
@@ -18,8 +25,29 @@ struct Job {
     op: Op,
     tx: mpsc::Sender<(usize, Result<Reply>)>,
 }
+
+struct Worker {
+    jobs: mpsc::SyncSender<Job>,
+    busy: Arc<AtomicBool>,
+}
+
+impl Worker {
+    // Reserve the position until the RPC actually finishes, even when its
+    // caller has timed out. Never enqueue behind a stalled transport.
+    fn try_submit(&self, job: Job) -> bool {
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        if self.jobs.try_send(job).is_err() {
+            self.busy.store(false, Ordering::Release);
+            return false;
+        }
+        true
+    }
+}
+
 pub(super) struct Pool {
-    workers: Vec<mpsc::SyncSender<Job>>,
+    workers: Vec<Worker>,
     timeout: Duration,
 }
 
@@ -37,11 +65,17 @@ impl Pool {
             let db = key.db();
             let handle = key.handle();
             let (send, recv) = mpsc::sync_channel::<Job>(1);
+            let worker = Worker {
+                jobs: send,
+                busy: Arc::new(AtomicBool::new(false)),
+            };
+            let busy = Arc::clone(&worker.busy);
             thread::Builder::new()
                 .name(format!("raspel-witness-{i}"))
                 .spawn(move || {
                     while let Ok(job) = recv.recv() {
                         if Instant::now() >= job.deadline {
+                            busy.store(false, Ordering::Release);
                             continue;
                         }
                         let result = match job.op {
@@ -54,11 +88,14 @@ impl Pool {
                                 .commit(db, handle, old, &next)
                                 .map(|()| Reply::Stored(next)),
                         };
+                        // Release before replying so the next phase can
+                        // dispatch immediately once it receives this vote.
+                        busy.store(false, Ordering::Release);
                         let _ = job.tx.send((i, result));
                     }
                 })
                 .map_err(|_| Error::Unavailable)?;
-            workers.push(send);
+            workers.push(worker);
         }
         Ok(Self { workers, timeout })
     }
@@ -69,7 +106,7 @@ impl Pool {
             .ok_or(Error::Invalid)?;
         let (tx, rx) = mpsc::channel();
         for (i, op) in jobs {
-            let _ = self.workers[i].try_send(Job {
+            self.workers[i].try_submit(Job {
                 deadline,
                 op,
                 tx: tx.clone(),
@@ -88,5 +125,64 @@ impl Pool {
             }
         }
         Ok(replies)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Handle, WitnessId};
+
+    struct Gate {
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+    impl Witness for Gate {
+        fn load(&mut self, _: WitnessId, _: Handle) -> Result<Record> {
+            self.entered.send(()).unwrap();
+            self.release.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err(Error::Missing)
+        }
+        fn commit(&mut self, _: WitnessId, _: Handle, _: Option<Head>, _: &Record) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn stalled_worker_skips_new_jobs_until_its_late_reply() {
+        let timeout = Duration::from_secs(5);
+        let keys = [Credentials::generate([1; 32]).unwrap()];
+        let (entered, wait) = mpsc::channel();
+        let (go, release) = mpsc::channel();
+        let pool = Pool::new(&keys, vec![Box::new(Gate { entered, release })], timeout).unwrap();
+        let request = |tx| Job {
+            deadline: Instant::now() + timeout,
+            op: Op::Read,
+            tx,
+        };
+        let (old, late) = mpsc::channel();
+        assert!(pool.workers[0].try_submit(request(old)));
+        wait.recv_timeout(timeout).unwrap();
+        // Simulate a caller that stopped waiting for this reply.
+        let (new, rx) = mpsc::channel();
+        assert!(!pool.workers[0].try_submit(request(new)));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        go.send(()).unwrap();
+        assert!(matches!(
+            late.recv_timeout(timeout),
+            Ok((0, Ok(Reply::Loaded(None))))
+        ));
+        let (new, rx) = mpsc::channel();
+        assert!(pool.workers[0].try_submit(request(new)));
+        wait.recv_timeout(timeout).unwrap();
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        go.send(()).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(timeout),
+            Ok((0, Ok(Reply::Loaded(None))))
+        ));
     }
 }

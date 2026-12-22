@@ -329,6 +329,39 @@ impl Witness for Pause {
 }
 
 #[test]
+fn timed_out_accept_never_votes_on_retry_but_its_charge_survives() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let a = certify(POLICY, A).unwrap();
+    let b = certify(POLICY, B).unwrap();
+    let (ready, wait) = mpsc::channel();
+    let (go, resume) = mpsc::channel();
+    let mut peers = endpoints(&nodes);
+    peers[0] = Box::new(Pause {
+        node: nodes[0].clone(),
+        durable: true,
+        ready,
+        resume,
+    });
+    let mut h = QuorumHistory::new(&keys, ID, peers, Duration::from_secs(1))
+        .unwrap()
+        .with_encrypted_cache();
+    enroll(&mut h);
+    nodes[3].set(Fault::Offline);
+    // Three accept writes are durable, but only two acknowledgments arrive.
+    assert_eq!(h.admit(&candidate(A, &a)).err(), Some(Error::NoQuorum));
+    wait.try_recv().unwrap();
+    assert_eq!(nodes[0].record().head.revision, 4);
+    // The old RPC is still blocked. Two live members cannot authorize B.
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::NoQuorum));
+    nodes[3].set(Fault::None);
+    // The three responsive members can proceed without the old ack.
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    go.send(()).unwrap();
+    assert_eq!(h.admit(&candidate(A, &a)).unwrap().revision(), 4);
+}
+
+#[test]
 fn later_prepare_fences_late_accepts_and_preserves_in_flight_quorums() {
     let keys = keys(4);
     let a = certify(POLICY, A).unwrap();
