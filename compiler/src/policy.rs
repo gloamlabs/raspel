@@ -1,5 +1,7 @@
 //! Trusted policy expressions may depend only on declared input registers.
-use super::{parser, require, Block, Program, Result, Ty};
+#[cfg(test)]
+use super::parser;
+use super::{parser_mode, require, Block, Program, Result, Ty};
 
 #[derive(Clone)]
 pub struct Gate {
@@ -24,6 +26,7 @@ pub struct Scope {
     pub target: Option<usize>,
     parent: Option<usize>,
     pub budget: u32,
+    pub unlimited: bool,
     pub datagram_limit: Option<u32>,
     pub known: Vec<usize>,
     pub allowed: Vec<usize>,
@@ -172,17 +175,25 @@ impl Policy {
 }
 
 pub fn parse(source: &str) -> Result<(Program, Policy)> {
+    parse_mode(source, false)
+}
+
+pub fn parse_mode(source: &str, math_int: bool) -> Result<(Program, Policy)> {
     let mut graph = Program {
         code: vec![],
         releases: vec![],
     };
-    let policy = append(source, &mut graph)?;
+    let policy = append_mode(source, &mut graph, math_int)?;
     Ok((graph, policy))
 }
 
 // Append one isolated policy namespace, allocating fresh SSA registers.
 pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
-    let mut p = parser(source)?;
+    append_mode(source, graph, false)
+}
+
+fn append_mode(source: &str, graph: &mut Program, math_int: bool) -> Result<Policy> {
+    let mut p = parser_mode(source, math_int)?;
     let mut policy = Policy::default();
     let mut b = Block {
         code: std::mem::take(&mut graph.code),
@@ -261,10 +272,14 @@ pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
                 }
                 p.expect("budget")?;
                 let k = p.take();
-                let budget = k
-                    .text
-                    .parse::<u32>()
-                    .map_err(|_| k.error("expected a nonnegative integer budget"))?;
+                let unlimited = math_int && k.text == "unlimited";
+                let budget = if unlimited {
+                    0
+                } else {
+                    k.text
+                        .parse::<u32>()
+                        .map_err(|_| k.error("expected a nonnegative integer budget"))?
+                };
                 let datagram_limit = if op.text == "capability" && p.peek() == "datagram" {
                     p.take();
                     let n = p.take();
@@ -285,6 +300,7 @@ pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
                     target,
                     parent,
                     budget,
+                    unlimited,
                     ..Scope::default()
                 });
             }

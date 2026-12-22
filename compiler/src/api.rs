@@ -16,7 +16,7 @@
 //! # Ok(())
 //! # }
 //! ```
-use crate::{parser, policy, symbolic, Program, Result};
+use crate::{parser_mode, policy, symbolic, Program, Result};
 use std::cell::RefCell;
 
 /// Trusted, synchronous SMT-LIB adapter. Each call receives a complete script
@@ -63,7 +63,7 @@ impl Checker {
     /// Parse and type-check the policy. Domain satisfiability is checked
     /// during each proof, after linking the candidate.
     pub fn new(rules: &str, integers: Integers) -> Result<Self> {
-        let (graph, contract) = policy::parse(rules)?;
+        let (graph, contract) = policy::parse_mode(rules, integers == Integers::Mathematical)?;
         Ok(Self {
             graph,
             contract,
@@ -84,6 +84,21 @@ impl Checker {
         self.link(source)?.verify(solver, None)
     }
 
+    /// Decide only unrestricted affine disclosure over mathematical integers.
+    /// This never calls a solver. Unsupported rules and exhausted proof limits
+    /// return an error. The supplied program must include the complete trace.
+    pub fn check_affine(&self, source: &str) -> Result<Verdict> {
+        if self.integers != Integers::Mathematical {
+            return Err("affine proofs require mathematical integers".into());
+        }
+        let joint = self.link(source)?;
+        match symbolic::affine::verify(&joint.graph, &joint.contract, None) {
+            Some(true) => Ok(Verdict::Verified),
+            Some(false) => Ok(Verdict::Denied),
+            None => Err("outside affine proof fragment or resource limits".into()),
+        }
+    }
+
     /// Run the verbose proof and return its records privately to the caller.
     /// Witness queries may require additional solver calls.
     pub fn explain(&self, source: &str, solver: &Solver<'_>) -> Result<Report> {
@@ -98,7 +113,7 @@ impl Checker {
     }
 
     fn link(&self, source: &str) -> Result<Self> {
-        let step = parser(source)?.program()?;
+        let step = parser_mode(source, self.integers == Integers::Mathematical)?.program()?;
         let mut candidate = self.clone();
         candidate.contract.link(&mut candidate.graph, step)?;
         Ok(candidate)

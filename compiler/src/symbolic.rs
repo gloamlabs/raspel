@@ -1,5 +1,6 @@
 //! Translate violations of disclosure contracts into satisfiability queries.
 //! Registers describe one execution. Only symbolic input values vary per copy.
+pub(crate) mod affine;
 #[cfg(test)]
 mod history_tests;
 mod minimum;
@@ -13,6 +14,7 @@ use super::{
     policy::{Policy, Scope},
     Program, Result, Ty,
 };
+use crate::runtime::bounded::thresholds;
 use std::{
     collections::HashSet,
     env,
@@ -48,6 +50,9 @@ fn reg(w: usize, r: usize) -> String {
 }
 fn term(op: &str, a: impl Fn(usize) -> String) -> String {
     if let Some(s) = op.strip_prefix("const ") {
+        if let Some(magnitude) = s.strip_prefix('-') {
+            return format!("(- {magnitude})");
+        }
         return s.to_owned(); // Only canonical numbers, booleans and unescaped ASCII strings.
     }
     match op {
@@ -56,6 +61,7 @@ fn term(op: &str, a: impl Fn(usize) -> String) -> String {
         op => {
             let op = match op {
                 "==" => "=",
+                "/" => "div",
                 "!=" => "distinct",
                 "&&" => "and",
                 "||" => "or",
@@ -734,7 +740,9 @@ impl Problem<'_> {
         let projected = std::cell::OnceCell::new();
         let projection =
             || projected.get_or_init(|| values.tuples(self.program, &s.known, &s.trace));
-        let method = if bound <= s.budget.into() {
+        let method = if s.unlimited {
+            "no budget cap".to_string()
+        } else if bound <= s.budget.into() {
             format!("static bound <= {bound} bits")
         } else {
             let Some(copies) = 1usize
@@ -856,6 +864,14 @@ pub(crate) fn verify_using(
     solver: &crate::api::Solver<'_>,
     output: Option<&dyn Fn(String)>,
 ) -> Result<bool> {
+    if math_int {
+        if let Some(decision) = affine::verify(program, policy, output) {
+            return Ok(decision);
+        }
+        if let Some(decision) = thresholds::verify(program, policy, output)? {
+            return Ok(decision);
+        }
+    }
     let problem = Problem {
         program,
         policy,
@@ -981,6 +997,14 @@ pub fn refines_history(
     let problem = Problem::local(program, policy, math_int, verbose);
     if prior.len() != policy.scopes.len() {
         return Err("scope history length mismatch".into());
+    }
+    if math_int && !measure {
+        if let Some(split) = affine::refines(program, policy, prior, verbose) {
+            return Ok(split);
+        }
+        if let Some(split) = thresholds::refines(program, policy, prior, verbose)? {
+            return Ok(split);
+        }
     }
     let checks = policy.scopes.iter().zip(prior).filter_map(|(s, &len)| {
         let (history, next) = s.trace.split_at(len);

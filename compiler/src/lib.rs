@@ -220,6 +220,7 @@ impl Program {
 }
 
 struct Parser {
+    math_int: bool,
     tokens: Vec<Token>,
     pos: usize,
     funcs: HashMap<String, Function>,
@@ -298,9 +299,16 @@ impl Parser {
                 v
             }
             "!" => {
-                let v = self.expr(b, 5, depth + 1)?;
+                let v = self.expr(b, 7, depth + 1)?;
                 require(&t, v.ty, Ty::Bool)?;
                 b.emit(line, Ty::Bool, "!", vec![v.id])
+            }
+            "-" if self.math_int => {
+                let digit = self.take();
+                let value = format!("-{}", digit.text)
+                    .parse::<i64>()
+                    .map_err(|_| digit.error("expected a signed integer literal"))?;
+                b.emit(line, Ty::Int, &format!("const {value}"), vec![])
             }
             "if" => {
                 let g = self.expr(b, 0, depth + 1)?;
@@ -336,45 +344,57 @@ impl Parser {
                     }
                 }
                 self.expect(")")?;
-                let f = self.funcs.get(name).ok_or_else(|| {
-                    t.error(&format!(
-                        "unknown function '{name}' (forward calls and recursion are unsupported)"
-                    ))
-                })?;
-                if f.params.len() != actual.len() {
-                    return Err(t.error(&format!(
-                        "'{name}' expects {} {}, found {}",
-                        f.params.len(),
-                        if f.params.len() == 1 {
-                            "argument"
-                        } else {
-                            "arguments"
-                        },
-                        actual.len()
-                    )));
-                }
-                if f.code.len() + b.code.len() > 100_000 {
-                    return Err(t.error("inlining exceeds instruction limit"));
-                }
-                // The first registers in a function are its parameters. Keep
-                // actual register IDs in order, including repeated arguments.
-                let mut ids = Vec::with_capacity(f.code.len());
-                for ((position, value), (param, ty)) in actual.iter().zip(&f.params) {
-                    if value.ty != *ty {
-                        return Err(self.tokens[*position].error(&format!(
-                            "expected {ty:?}, found {:?} for '{param}' in '{name}'",
-                            value.ty
+                if self.math_int && matches!(name, "min" | "max") && !self.funcs.contains_key(name)
+                {
+                    let [(_, x), (_, y)] = actual.as_slice() else {
+                        return Err(t.error("min and max require two integers"));
+                    };
+                    require(&t, x.ty, Ty::Int)?;
+                    require(&t, y.ty, Ty::Int)?;
+                    let cmp = if name == "min" { "<" } else { ">" };
+                    let guard = b.emit(line, Ty::Bool, cmp, vec![x.id, y.id]);
+                    b.emit(line, Ty::Int, "select", vec![guard.id, x.id, y.id])
+                } else {
+                    let f = self.funcs.get(name).ok_or_else(|| {
+                        t.error(&format!(
+                            "unknown function '{name}' (forward calls and recursion are unsupported)"
+                        ))
+                    })?;
+                    if f.params.len() != actual.len() {
+                        return Err(t.error(&format!(
+                            "'{name}' expects {} {}, found {}",
+                            f.params.len(),
+                            if f.params.len() == 1 {
+                                "argument"
+                            } else {
+                                "arguments"
+                            },
+                            actual.len()
                         )));
                     }
-                    ids.push(value.id);
-                }
-                for inst in &f.code[f.params.len()..] {
-                    let args = inst.args.iter().map(|&i| ids[i]).collect();
-                    ids.push(b.emit(inst.at, inst.ty, &inst.op, args).id);
-                }
-                Reg {
-                    id: ids[f.result.id],
-                    ty: f.result.ty,
+                    if f.code.len() + b.code.len() > 100_000 {
+                        return Err(t.error("inlining exceeds instruction limit"));
+                    }
+                    // The first registers in a function are its parameters. Keep
+                    // actual register IDs in order, including repeated arguments.
+                    let mut ids = Vec::with_capacity(f.code.len());
+                    for ((position, value), (param, ty)) in actual.iter().zip(&f.params) {
+                        if value.ty != *ty {
+                            return Err(self.tokens[*position].error(&format!(
+                                "expected {ty:?}, found {:?} for '{param}' in '{name}'",
+                                value.ty
+                            )));
+                        }
+                        ids.push(value.id);
+                    }
+                    for inst in &f.code[f.params.len()..] {
+                        let args = inst.args.iter().map(|&i| ids[i]).collect();
+                        ids.push(b.emit(inst.at, inst.ty, &inst.op, args).id);
+                    }
+                    Reg {
+                        id: ids[f.result.id],
+                        ty: f.result.ty,
+                    }
                 }
             }
             name => *b
@@ -388,12 +408,17 @@ impl Parser {
                 "&&" => 2,
                 "==" | "!=" => 3,
                 ">=" | "<=" | ">" | "<" => 4,
+                "+" | "-" => 5,
+                "*" | "/" => 6,
                 _ => break,
             };
             if prec < min {
                 break;
             }
             let op = self.take();
+            if prec >= 5 && !self.math_int {
+                return Err(op.error("private arithmetic requires --math-int analysis"));
+            }
             let right = self.expr(b, prec + 1, depth + 1)?;
             let needed = match prec {
                 1 | 2 => Ty::Bool,
@@ -402,7 +427,19 @@ impl Parser {
             };
             require(&op, left.ty, needed)?;
             require(&op, right.ty, needed)?;
-            left = b.emit(op.line, Ty::Bool, &op.text, vec![left.id, right.id]);
+            // Use the entire block: policy registers can refer to earlier declarations.
+            let literal = |r: Reg| b.code[r.id].op.strip_prefix("const ")?.parse::<i64>().ok();
+            match op.text.as_str() {
+                "*" if literal(left).is_none() && literal(right).is_none() => {
+                    return Err(op.error("multiplication needs a literal factor"))
+                }
+                "/" if !literal(right).is_some_and(|n| n > 0) => {
+                    return Err(op.error("division needs a positive literal divisor"))
+                }
+                _ => {}
+            }
+            let ty = if prec >= 5 { Ty::Int } else { Ty::Bool };
+            left = b.emit(op.line, ty, &op.text, vec![left.id, right.id]);
         }
         Ok(left)
     }
@@ -563,7 +600,12 @@ impl Parser {
 }
 
 fn parser(source: &str) -> Result<Parser> {
+    parser_mode(source, false)
+}
+
+fn parser_mode(source: &str, math_int: bool) -> Result<Parser> {
     Ok(Parser {
+        math_int,
         tokens: lex(source)?,
         pos: 0,
         funcs: HashMap::new(),
@@ -701,12 +743,12 @@ fn driver(args: &[String]) -> Result<bool> {
         _ => return Err(USAGE.into()),
     };
     let source = read(src)?;
-    let step = parser(&source)
+    let step = parser_mode(&source, unbounded)
         .and_then(Parser::program)
         .map_err(|e| diagnostic(src, &source, e))?;
     let rules = read(policy)?;
     let (mut program, mut contract) =
-        policy::parse(&rules).map_err(|e| diagnostic(policy, &rules, e))?;
+        policy::parse_mode(&rules, unbounded).map_err(|e| diagnostic(policy, &rules, e))?;
     contract
         .link(&mut program, step)
         .map_err(|e| format!("{src}:{e}"))?;

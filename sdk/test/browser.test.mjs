@@ -68,6 +68,13 @@ for (const engine of [chromium, webkit]) {
       return new Raspel("/worker.js")[method](...args)
     }, { method, args })
     const ok = true, no = false
+    const inputs = "input x: Int; input y: Int; input z: Int;"
+    const rules = inputs + "observer team budget unlimited; allow team x+y+z; allow team x+y; retain team 2 values of z;"
+    const total = inputs + "reveal x+y+z to team;"
+    assert.equal(await call(left, "verifyAffine", rules, total), ok)
+    assert.equal(await call(left, "verifyAffine", rules, total + "reveal x+y to team;"), no)
+    await assert.rejects(call(left, "verifyAffine", rules + "assume x >= 0;", total))
+    await assert.rejects(call(left, "verifyAffine", rules, inputs + "reveal x*y to team;"))
     assert.equal(await call(left, "verify", coalition, a), ok)
     assert.equal(await call(left, "verify", coalition, b), ok)
     await assert.rejects(call(left, "admit", coalition, a), /could not verify/)

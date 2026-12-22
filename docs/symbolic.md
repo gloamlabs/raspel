@@ -234,6 +234,8 @@ On a verbose authority denial, the compiler checks message presence separately f
 
 ## 7. Mathematical integers and real execution
 
+[Private arithmetic](private-arithmetic.md) explains the solver-free affine and threshold checks, the extra syntax in mathematical mode and the obligations for general solver queries.
+
 Default proofs and builds restrict Int inputs to the signed 64-bit range. `prove --math-int` removes these input bounds. Literals still use the source language's range. The native backend always repeats its own machine-domain analysis. For example, `x > 9223372036854775807` is constant for machine integers and informative over mathematical integers.
 
 Restricting a domain cannot create a new violating authority pair or a new budget witness. Preservation is subtler. Restriction may remove the third world needed to preserve a fact. Rechecking the actual deployment domain is consequently essential.

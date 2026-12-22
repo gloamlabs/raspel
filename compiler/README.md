@@ -6,6 +6,7 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 
 | Goal | Entry point | Input model | Requirements |
 | --- | --- | --- | --- |
+| [Check private arithmetic](../docs/private-arithmetic.md) | `raspelc prove --math-int` | Mathematical integers | Rust for supported affine and threshold proofs, Z3 for general queries |
 | Prove a deterministic policy | `raspelc prove` | `.rpl` predicates | Rust toolchain and Z3 |
 | Build a native executable for new inputs | `raspelc build` | `.rpl` predicates, signed 64-bit integers | Rust toolchain, native linker and Z3 |
 | Emit a C-callable object or inspect LLVM IR | `raspelc object`, `raspelc llvm` | Bool and Int slots | Rust and Z3, plus Clang for objects |
@@ -387,6 +388,8 @@ expr       ::= literal | name | name "(" expr ("," expr)* ")" | "(" expr ")"
              | "if" expr "{" expr "}" "else" "{" expr "}"
 operator   ::= "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">="
 ```
+
+In [mathematical analysis](../docs/private-arithmetic.md), signed literals, addition, subtraction, multiplication by a literal, floor division by a positive literal and binary `min` and `max` extend this grammar. The policy may use `budget unlimited` in that mode.
 
 Operators above are grouped from low to high precedence as disjunction, conjunction, equality, ordering, then unary negation. Binary operators associate left. Source literals are `true`, `false`, nonnegative decimal integers within signed 64-bit range and double-quoted printable ASCII text without escapes. Use `#` for a line comment. Identifiers use ASCII letters, digits and underscores, starting with a letter or underscore.
 

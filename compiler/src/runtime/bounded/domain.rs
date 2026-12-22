@@ -27,7 +27,21 @@ fn choices(graph: &Program, policy: &Policy, field: usize) -> Result<Option<Inpu
         Ty::Text => return Err("bounded analysis requires Bool or bounded Int inputs".into()),
         Ty::Int => {}
     }
-    let (mut lo, mut hi) = (i64::MIN as i128, i64::MAX as i128);
+    let (lo, hi) = bounds(graph, policy, field);
+    let (lo, hi) = (lo.max(i128::from(i64::MIN)), hi.min(i128::from(i64::MAX)));
+    if lo > hi {
+        return Err("empty bounded domain".into());
+    }
+    if hi - lo >= MAX_REGIONS as i128 {
+        return Ok(None);
+    }
+    Ok(Some((lo..=hi).map(|i| Value::Int(i as i64)).collect()))
+}
+
+// Use only required conjuncts. Unbounded ends stay outside i64 until
+// the caller has established which integer semantics apply.
+pub(super) fn bounds(graph: &Program, policy: &Policy, field: usize) -> (i128, i128) {
+    let (mut lo, mut hi) = (i128::MIN, i128::MAX);
     let mut required = policy.assumptions.clone();
     let mut visited = vec![false; graph.code.len()];
     while let Some(root) = required.pop() {
@@ -66,13 +80,7 @@ fn choices(graph: &Program, policy: &Policy, field: usize) -> Result<Option<Inpu
             _ => {}
         }
     }
-    if lo > hi {
-        return Err("empty bounded domain".into());
-    }
-    if hi - lo >= MAX_REGIONS as i128 {
-        return Ok(None);
-    }
-    Ok(Some((lo..=hi).map(|i| Value::Int(i as i64)).collect()))
+    (lo, hi)
 }
 
 fn evaluate<'a>(
@@ -99,7 +107,7 @@ fn evaluate<'a>(
         .then_some(row))
 }
 
-fn cuts(graph: &Program) -> Result<Vec<i128>> {
+pub(super) fn cuts(graph: &Program) -> Result<Vec<i128>> {
     let mut points = vec![i64::MIN as i128, i64::MAX as i128 + 1];
     for inst in &graph.code {
         if let Some(raw) = inst.op.strip_prefix("const ") {

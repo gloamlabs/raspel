@@ -3,6 +3,7 @@
 mod domain;
 mod mask;
 mod snapshot;
+pub(crate) mod thresholds;
 use super::transition;
 use crate::{
     policy::{self, Policy, Scope},

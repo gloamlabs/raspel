@@ -1,10 +1,10 @@
-//! Single-worker ABI for the bounded checker. The host writes four UTF-8
+//! Single-worker ABI for bounded sessions and independent affine proofs. The host writes four UTF-8
 //! fields into Rust-owned memory. An empty result can never mean approval.
 fn main() {}
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use raspel::api::{BoundedSession, Verdict};
+    use raspel::api::{BoundedSession, Checker, Integers, Verdict};
     use std::cell::RefCell;
 
     const MAX_SOURCE: usize = 64 * 1024;
@@ -37,6 +37,15 @@ mod browser {
         let [policy, edge, source] = fields;
         if input.len() > MAX_FRAME {
             return Err("snapshot too large".into());
+        }
+        if mode == 3 {
+            if !edge.is_empty() || !input.is_empty() {
+                return Err("affine proofs require the full trace in one program".into());
+            }
+            let checker = Checker::new(policy, Integers::Mathematical)?;
+            return Ok(
+                (checker.check_affine(source)? == Verdict::Verified).then(|| "affine".into())
+            );
         }
         let mut state = if input.is_empty() {
             let Some(state) = BoundedSession::new(policy, edge)? else {

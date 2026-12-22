@@ -14,6 +14,7 @@ export interface Predicate {
   readonly predicate: string
 }
 export type Request =
+  | { op: "affine", policy: string, program: string }
   | { op: "verify", config: Policy, program: string }
   | { op: "create" | "advance", config: Session }
   | { op: "admit", config: Session, program: string }
@@ -34,6 +35,12 @@ export class Raspel {
   /** An independent proof. Does not authorize against saved history. */
   verify(config: Policy, program: string): Promise<boolean> {
     return this.#run({ op: "verify", config, program })
+  }
+
+  /** One proof over unrestricted mathematical integers. Include every previous
+   * release in the program. This method never reads or updates saved sessions. */
+  verifyAffine(policy: string, program: string): Promise<boolean> {
+    return this.#run({ op: "affine", policy, program })
   }
 
   /** Create exactly once. An existing id is never overwritten. */

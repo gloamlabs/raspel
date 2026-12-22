@@ -1,0 +1,4 @@
+input base: Int;
+input overtime: Int;
+input bonus: Int;
+reveal base + overtime + bonus to finance;

@@ -1,6 +1,8 @@
 //! Persistent symbolic analysis of a fixed sequence of deterministic programs.
 //! The session belongs to the trusted checker. It contains source, never runtime inputs.
-use super::{parser, policy, read, runtime::bounded, storage, symbolic, Program, Result, USAGE};
+use super::{
+    parser_mode, policy, read, runtime::bounded, storage, symbolic, Program, Result, USAGE,
+};
 use std::{
     fs,
     io::{self, Write},
@@ -86,7 +88,8 @@ impl History {
     }
 
     fn check(&self, proposal: Option<&str>, measure: bool) -> Result<(bool, bool)> {
-        Extension::link(
+        Extension::link_mode(
+            self.math_int,
             &self.policy,
             self.retained.iter().map(String::as_str),
             proposal,
@@ -114,9 +117,18 @@ impl Extension {
         retained: impl Iterator<Item = &'a str>,
         proposal: Option<&str>,
     ) -> Result<Self> {
-        let (mut graph, mut contract) = policy::parse(rules)?;
+        Self::link_mode(false, rules, retained, proposal)
+    }
+
+    fn link_mode<'a>(
+        math_int: bool,
+        rules: &str,
+        retained: impl Iterator<Item = &'a str>,
+        proposal: Option<&str>,
+    ) -> Result<Self> {
+        let (mut graph, mut contract) = policy::parse_mode(rules, math_int)?;
         for (i, source) in retained.enumerate() {
-            let step = parser(source)?.program()?;
+            let step = parser_mode(source, math_int)?.program()?;
             contract
                 .link(&mut graph, step)
                 .map_err(|e| format!("history entry {}: {e}", i + 1))?;
@@ -124,7 +136,7 @@ impl Extension {
         let prior = contract.scopes.iter().map(|s| s.trace.len()).collect();
         let size = (graph.code.len(), graph.releases.len());
         if let Some(source) = proposal {
-            contract.link(&mut graph, parser(source)?.program()?)?;
+            contract.link(&mut graph, parser_mode(source, math_int)?.program()?)?;
         }
         Ok(Self {
             graph,

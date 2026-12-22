@@ -70,3 +70,21 @@ The special predicate method treats a different question as an independent Boole
 - Sessions belong to one origin and browser storage partition. They are not shared across devices, profiles, private windows or other origins. [Browser eviction](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria), clearing site data and rollback can lose history. The app owns continuity and must protect the IDs, checker assets, policy and storage. This is not tamper-resistant storage.
 - Policy and transition source text, session IDs, predicate IDs, subject IDs and proof summaries are readable by same-origin scripts. Keep secrets out of them. A digest can still be linkable or guessable.
 - The host controls the actual output. The SDK does not execute proposed programs, intercept unrelated browser traffic, check cryptographic proofs or enforce what a different application releases.
+
+## Check a complete payroll trace
+
+`verifyAffine` checks an independent [affine proof](../docs/private-arithmetic.md) over unrestricted mathematical integers in the same WebAssembly worker. Include the full history in the proposed program. This method never reads or updates IndexedDB.
+
+```ts
+const inputs = "input base: Int; input extra: Int; input bonus: Int;"
+const rules = inputs + `observer finance budget unlimited;
+  allow finance base + extra + bonus;
+  allow finance base + extra;
+  retain finance 2 values of bonus;`
+const first = inputs + "reveal base + extra + bonus to finance;"
+const both = first + "reveal base + extra to finance;"
+await sdk.verifyAffine(rules, first) // true
+await sdk.verifyAffine(rules, both)  // false
+```
+
+A rejected promise means the proof failed to complete. Block sharing on either an error or a false result. Hosts must serialize their own complete histories for this method. Use the bounded session API above for supported persistent threshold policies.
