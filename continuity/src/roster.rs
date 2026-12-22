@@ -37,5 +37,9 @@ pub fn with_history<T>(
         )?));
     }
     let mut history = PredicateHistory::new(&keys, nodes, Duration::from_secs(6))?;
+    // Only the trusted host selects the scheduler. A request cannot set it.
+    if std::env::var_os("RASPEL_FAST_QUORUM").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        history = history.with_fast_quorums();
+    }
     run(&mut history)
 }

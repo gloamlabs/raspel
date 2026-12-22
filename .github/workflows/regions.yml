@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [test/regions, test/byzantine]
-    paths: [continuity/lab/regions.py, continuity/lab/byzantine.py, continuity/lab/fault.rs, .github/workflows/regions.yml]
+    paths: [continuity/lab/regions.py, continuity/lab/byzantine.py, continuity/lab/fast.py, continuity/lab/fault.rs, .github/workflows/regions.yml]
 permissions:
   contents: read
   actions: read
@@ -22,7 +22,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     env:
-      RASPEL_LAB: ${{ github.ref_name == 'test/byzantine' && 'byzantine' || 'outage' }}
+      RASPEL_LAB: ${{ github.ref_name == 'test/byzantine' && 'fast' || 'outage' }}
       SLOT: ${{ matrix.slot }}
       RUSTUP_TOOLCHAIN: '1.97.1'
       CARGO_BUILD_JOBS: '3'
@@ -36,7 +36,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check websockets==15.0.1
           flags=()
-          if [[ "$RASPEL_LAB" == byzantine ]]; then
+          if [[ "$RASPEL_LAB" == fast ]]; then
             flags+=(--features fault-lab)
           fi
           cargo build --manifest-path continuity/Cargo.toml --release --locked --bins "${flags[@]}"

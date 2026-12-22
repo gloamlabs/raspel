@@ -7,6 +7,7 @@ use super::{
 use std::{thread, time::Duration};
 use zeroize::Zeroizing;
 
+mod fast;
 mod pool;
 use pool::{Op, Pool, Reply};
 
@@ -163,6 +164,7 @@ pub struct QuorumHistory<'a> {
     keys: &'a [Credentials],
     context: Zeroizing<Vec<u8>>,
     pool: Pool,
+    fast: bool,
     observations: Observations,
     required: usize,
     // Successful accept writes only. These are candidate predecessors,
@@ -208,11 +210,19 @@ impl<'a> QuorumHistory<'a> {
             id,
             keys,
             context,
+            fast: false,
             pool: Pool::new(keys, witnesses, timeout)?,
             observations: Observations::default(),
             required: 2 * (n / 3) + 1,
             cache: None,
         })
+    }
+
+    /// Pipeline admission after a validated quorum at each phase. Enrollment
+    /// still visits the full roster. An operation may outlive the caller.
+    pub fn with_fast_quorums(mut self) -> Self {
+        self.fast = true;
+        self
     }
 
     /// Retain one encrypted record per acknowledging member in RAM.
@@ -255,6 +265,25 @@ impl<'a> QuorumHistory<'a> {
         bytes
     }
 
+    fn decode_reply(&self, i: usize, reply: Reply) -> Result<Option<Slot>> {
+        Ok(match reply {
+            Reply::Loaded(None) => Some(Slot::default()),
+            Reply::Loaded(Some(record)) => {
+                let head = record.head;
+                // Reserve space for both writes before accepting a vote.
+                if head.revision > i64::MAX as u64 - 2 {
+                    None
+                } else {
+                    self.keys[i]
+                        .open_bound(record, &self.binding(i, head.revision))
+                        .and_then(|data| Slot::decode(head, &data))
+                        .ok()
+                }
+            }
+            Reply::Stored(_) => return Err(Error::Integrity),
+        })
+    }
+
     fn read(&mut self, enrolling: bool) -> Result<Vec<(usize, Slot)>> {
         let mut replies = Vec::new();
         let mut cached = [false; MAX_MEMBERS];
@@ -272,22 +301,7 @@ impl<'a> QuorumHistory<'a> {
             .collect();
         replies.extend(self.pool.run(jobs)?);
         let decoded = client_batch(replies, |(i, reply)| {
-            let slot = match reply {
-                Reply::Loaded(None) => Some(Slot::default()),
-                Reply::Loaded(Some(record)) => {
-                    let head = record.head;
-                    // Reserve space for both writes before accepting a vote.
-                    if head.revision > i64::MAX as u64 - 2 {
-                        None
-                    } else {
-                        self.keys[i]
-                            .open_bound(record, &self.binding(i, head.revision))
-                            .and_then(|data| Slot::decode(head, &data))
-                            .ok()
-                    }
-                }
-                Reply::Stored(_) => return Err(Error::Integrity),
-            };
+            let slot = self.decode_reply(i, reply)?;
             Ok((i, slot))
         })?;
         let mut slots = Vec::with_capacity(decoded.len());
@@ -386,6 +400,9 @@ impl<'a> QuorumHistory<'a> {
         apply: impl FnOnce(Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>>,
     ) -> Result<u64> {
         self.observations.report = QuorumReport::default();
+        if self.fast && !enrolling {
+            return self.fast_admit(apply);
+        }
         let mut slots = self.read(enrolling)?;
         let exists = slots.iter().any(|(_, s)| s.accepted.is_some());
         if enrolling && exists {
@@ -408,6 +425,22 @@ impl<'a> QuorumHistory<'a> {
             .iter()
             .filter_map(|(_, s)| s.accepted.as_ref())
             .max_by_key(|a| a.ballot);
+        let (next, denied) = Self::propose(ballot, prior, enrolling, apply)?;
+        // Phase two. A higher promise changes the physical head and fences
+        // this accept. Denials use the same write path and preserve knowledge.
+        self.write(&mut slots, ballot, Some(&next))?;
+        if denied {
+            return Err(Error::Denied);
+        }
+        Ok(next.revision)
+    }
+
+    fn propose(
+        ballot: Ballot,
+        prior: Option<&Accepted>,
+        enrolling: bool,
+        apply: impl FnOnce(Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>>,
+    ) -> Result<(Accepted, bool)> {
         let (revision, frame, denied) = match prior {
             None if enrolling => {
                 let first = apply(None)?;
@@ -426,18 +459,14 @@ impl<'a> QuorumHistory<'a> {
             }
         };
 
-        // Phase two. A higher promise changes the physical head and fences
-        // this accept. Denials use the same write path and preserve knowledge.
-        let next = Accepted {
-            ballot,
-            revision,
-            frame,
-        };
-        self.write(&mut slots, ballot, Some(&next))?;
-        if denied {
-            return Err(Error::Denied);
-        }
-        Ok(revision)
+        Ok((
+            Accepted {
+                ballot,
+                revision,
+                frame,
+            },
+            denied,
+        ))
     }
 }
 

@@ -150,6 +150,70 @@ impl Pool {
     }
 }
 
+// Private to one admission. Each position has at most one outstanding RPC.
+// Advancing a phase never extends the expiry of an already dispatched RPC.
+pub(super) struct Attempt {
+    tx: mpsc::Sender<(usize, Result<Reply>)>,
+    rx: mpsc::Receiver<(usize, Result<Reply>)>,
+    pending: [Option<Instant>; MAX_MEMBERS],
+    deadline: Instant,
+    timeout: Duration,
+}
+
+impl Pool {
+    pub(super) fn attempt(&self) -> Result<Attempt> {
+        let (tx, rx) = mpsc::channel();
+        Ok(Attempt {
+            tx,
+            rx,
+            pending: [None; MAX_MEMBERS],
+            deadline: Instant::now()
+                .checked_add(self.timeout)
+                .ok_or(Error::Invalid)?,
+            timeout: self.timeout,
+        })
+    }
+}
+
+impl Attempt {
+    pub(super) fn advance(&mut self) -> Result<()> {
+        self.deadline = Instant::now()
+            .checked_add(self.timeout)
+            .ok_or(Error::Invalid)?;
+        Ok(())
+    }
+
+    pub(super) fn send(&mut self, pool: &Pool, i: usize, op: Op) -> Result<()> {
+        if self.pending[i].is_some() {
+            return Err(Error::Integrity);
+        }
+        if pool.workers[i].try_submit(Job {
+            deadline: self.deadline,
+            op,
+            tx: self.tx.clone(),
+        }) {
+            self.pending[i] = Some(self.deadline);
+        }
+        Ok(())
+    }
+
+    pub(super) fn next(&mut self) -> Result<(usize, Reply)> {
+        while let Some(end) = self.pending.iter().flatten().max().copied() {
+            let (i, reply) = self
+                .rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .map_err(|_| Error::NoQuorum)?;
+            let deadline = self.pending[i].take().ok_or(Error::Integrity)?;
+            if Instant::now() <= deadline {
+                if let Ok(reply) = reply {
+                    return Ok((i, reply));
+                }
+            }
+        }
+        Err(Error::NoQuorum)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

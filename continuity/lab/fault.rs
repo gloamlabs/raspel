@@ -11,6 +11,7 @@ enum Fault {
     Stale,
     Corrupt,
     Hide,
+    SilenceRead,
     SilencePrepare,
     SilenceAccept,
 }
@@ -26,6 +27,11 @@ impl Witness for Fixture {
         let mut current = self.db.load(id, handle)?;
         self.writes = 0;
         match self.mode {
+            Fault::SilenceRead => {
+                eprintln!("injected withheld read");
+                thread::sleep(Duration::from_secs(7));
+                return Err(Error::Unavailable);
+            }
             Fault::Stale => {
                 // The two enrollment writes must still be the entire history
                 // at this position, even after acknowledging later writes.
@@ -123,6 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "stale" => Fault::Stale,
         "corrupt" => Fault::Corrupt,
         "hide" => Fault::Hide,
+        "silence-read" => Fault::SilenceRead,
         "silence-prepare" => Fault::SilencePrepare,
         "silence-accept" => Fault::SilenceAccept,
         _ => return Err("unknown fixture mode".into()),

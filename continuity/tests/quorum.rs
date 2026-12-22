@@ -902,3 +902,144 @@ fn largest_roster_excludes_all_five_replays_before_counting_the_eleventh_vote() 
     assert_eq!(h.last_report().regressed, 0xf800);
     assert_eq!(h.last_report().accepted, 0x07ff);
 }
+
+// A late fourth reader must still be able to replace a fast reader that
+// withholds its prepare or accept. No sleeps are used to order the calls.
+struct DelayedRead {
+    node: Node,
+    wait: mpsc::Receiver<()>,
+}
+impl Witness for DelayedRead {
+    fn load(&mut self, id: WitnessId, h: Handle) -> Result<Record, Error> {
+        self.wait
+            .recv_timeout(TIME)
+            .map_err(|_| Error::Unavailable)?;
+        self.node.load(id, h)
+    }
+    fn commit(
+        &mut self,
+        id: WitnessId,
+        h: Handle,
+        old: Option<Head>,
+        next: &Record,
+    ) -> Result<(), Error> {
+        self.node.commit(id, h, old, next)
+    }
+}
+struct Withhold {
+    node: Node,
+    revision: u64,
+    notify: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
+impl Witness for Withhold {
+    fn load(&mut self, id: WitnessId, h: Handle) -> Result<Record, Error> {
+        self.node.load(id, h)
+    }
+    fn commit(
+        &mut self,
+        id: WitnessId,
+        h: Handle,
+        old: Option<Head>,
+        next: &Record,
+    ) -> Result<(), Error> {
+        self.node.commit(id, h, old, next)?;
+        if next.head.revision == self.revision {
+            self.notify.send(()).map_err(|_| Error::Unavailable)?;
+            self.release
+                .recv_timeout(TIME)
+                .map_err(|_| Error::Unavailable)?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn fast_late_reader_replaces_a_withholder_after_either_write() {
+    for rev in [3, 4] {
+        let keys = keys(4);
+        let nodes: [Node; 4] = Default::default();
+        PredicateHistory::new(&keys, endpoints(&nodes), TIME)
+            .unwrap()
+            .enroll()
+            .unwrap();
+        let (notify, wait) = mpsc::channel();
+        let (go, release) = mpsc::channel();
+        let mut peers = endpoints(&nodes);
+        peers[0] = Box::new(Withhold {
+            node: nodes[0].clone(),
+            revision: rev,
+            notify,
+            release,
+        });
+        peers[3] = Box::new(DelayedRead {
+            node: nodes[3].clone(),
+            wait,
+        });
+        let mut h = PredicateHistory::new(&keys, peers, TIME)
+            .unwrap()
+            .with_fast_quorums();
+        let (tx, rx) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let result = h.admit(&[[1; 32]], [2; 32]);
+                let _ = tx.send((result, h.last_report()));
+            });
+            let (result, report) = rx
+                .recv_timeout(Duration::from_secs(4))
+                .expect("waited for withheld reply");
+            assert_eq!(result, Ok(2));
+            assert_eq!(report.accepted, 0b1110);
+            assert_eq!(report.prepared, if rev == 3 { 0b1110 } else { 0b1111 });
+            go.send(()).unwrap();
+        });
+        let mut fresh = PredicateHistory::new(&keys, endpoints(&nodes), TIME)
+            .unwrap()
+            .with_fast_quorums();
+        assert_eq!(fresh.admit(&[[1; 32]], [3; 32]), Err(Error::Denied));
+    }
+}
+
+#[test]
+fn fast_ignores_forgery_and_never_lowers_the_threshold() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = PredicateHistory::new(&keys, endpoints(&nodes), TIME)
+        .unwrap()
+        .with_fast_quorums();
+    assert_eq!(h.admit(&[[1; 32]], [2; 32]), Err(Error::Missing));
+    assert!(nodes.iter().all(|n| n.0.lock().unwrap().writes.is_empty()));
+    h.enroll().unwrap();
+    nodes[0].set(Fault::Forge);
+    nodes[1].set(Fault::Offline);
+    assert_eq!(h.admit(&[[1; 32]], [2; 32]), Err(Error::NoQuorum));
+    assert_eq!(h.last_report().invalid, 1);
+    assert_eq!(h.last_report().prepared, 0);
+    nodes[1].set(Fault::None);
+    h.admit(&[[1; 32]], [2; 32]).unwrap();
+    assert_eq!(h.last_report().accepted, 14);
+}
+
+#[test]
+fn fast_cache_and_only_current_honest_witness_preserve_a_charge() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = session(&keys, &nodes)
+        .with_fast_quorums()
+        .with_encrypted_cache();
+    enroll(&mut h);
+    nodes[0].set(Fault::Lie);
+    nodes[3].set(Fault::Offline);
+    let a = certify(POLICY, A).unwrap();
+    let b = certify(POLICY, B).unwrap();
+    let _ = h.admit(&candidate(A, &a)).unwrap();
+    assert_eq!(h.last_report().accepted, 7);
+    nodes[1].set(Fault::Offline);
+    nodes[3].set(Fault::None);
+    let mut fresh = session(&keys, &nodes).with_fast_quorums();
+    assert_eq!(fresh.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    assert_eq!(fresh.last_report().accepted, 13);
+    // Cached heads cannot replace conditional writes after another writer.
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::NoQuorum));
+    assert_eq!(h.last_report().accepted, 0);
+}

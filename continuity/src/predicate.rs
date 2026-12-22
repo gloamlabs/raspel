@@ -26,6 +26,11 @@ impl<'a> PredicateHistory<'a> {
         )?))
     }
 
+    /// Opt into pipelined admission with the same roster and vote thresholds.
+    pub fn with_fast_quorums(self) -> Self {
+        Self(self.0.with_fast_quorums())
+    }
+
     /// Last attempted quorum transition. Local argument validation does
     /// not invoke a transition. Keep diagnostics inside the trusted host.
     pub fn last_report(&self) -> super::QuorumReport {

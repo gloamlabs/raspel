@@ -20,10 +20,15 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-FAULTS = os.environ.get("RASPEL_LAB") == "byzantine"
+FAST = os.environ.get("RASPEL_LAB") == "fast"
+FAULTS = FAST or os.environ.get("RASPEL_LAB") == "byzantine"
 
 
 def steps(slot):
+    if FAST:
+        import fast
+
+        return fast.steps(slot)
     if FAULTS:
         import byzantine
 
@@ -382,6 +387,11 @@ async def client(root, publics, local=False):
             raise RuntimeError(f"Witness {n.i} unreachable")
 
         await asyncio.gather(*(ready(n) for n in nodes))
+        if FAST:
+            import fast
+
+            await fast.run(root, nodes)
+            return
         if FAULTS:
             import byzantine
 

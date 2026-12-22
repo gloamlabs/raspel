@@ -224,7 +224,7 @@ class Link:
                 remote.close()
 
 
-def request(root, subject, question):
+def request(root, subject, question, *, fast=False):
     nonce = secrets.token_hex(32)
     payload = json.dumps(
         {"version": 1, "nonce": nonce, "subjects": [subject], "predicate": question}
@@ -234,7 +234,11 @@ def request(root, subject, question):
         [LOCAL / "raspel-bridge"],
         check=False,
         input=struct.pack("=I", len(payload)) + payload,
-        env={**os.environ, "RASPEL_ROSTER": str(root)},
+        env={
+            **os.environ,
+            "RASPEL_ROSTER": str(root),
+            "RASPEL_FAST_QUORUM": "1" if fast else "0",
+        },
         capture_output=True,
         timeout=25,
     )
