@@ -60,44 +60,66 @@ impl Pool {
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
             return Err(Error::Invalid);
         }
-        let mut workers = Vec::with_capacity(keys.len());
-        for (i, (mut node, key)) in nodes.into_iter().zip(keys).enumerate() {
-            let db = key.db();
-            let handle = key.handle();
-            let (send, recv) = mpsc::sync_channel::<Job>(1);
-            let worker = Worker {
-                jobs: send,
-                busy: Arc::new(AtomicBool::new(false)),
-            };
-            let busy = Arc::clone(&worker.busy);
-            thread::Builder::new()
-                .name(format!("raspel-witness-{i}"))
-                .spawn(move || {
-                    while let Ok(job) = recv.recv() {
-                        if Instant::now() >= job.deadline {
-                            busy.store(false, Ordering::Release);
-                            continue;
-                        }
-                        let result = match job.op {
-                            Op::Read => match node.load(db, handle) {
-                                Ok(r) => Ok(Reply::Loaded(Some(r))),
-                                Err(Error::Missing) => Ok(Reply::Loaded(None)),
-                                Err(e) => Err(e),
-                            },
-                            Op::Write(old, next) => node
-                                .commit(db, handle, old, &next)
-                                .map(|()| Reply::Stored(next)),
-                        };
-                        // Release before replying so the next phase can
-                        // dispatch immediately once it receives this vote.
-                        busy.store(false, Ordering::Release);
-                        let _ = job.tx.send((i, result));
-                    }
-                })
-                .map_err(|_| Error::Unavailable)?;
-            workers.push(worker);
-        }
+        let workers = nodes
+            .into_iter()
+            .zip(keys)
+            .enumerate()
+            .map(|(i, (node, key))| Self::spawn(i, key, node))
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self { workers, timeout })
+    }
+
+    fn spawn(i: usize, key: &Credentials, mut node: Box<dyn Witness + Send>) -> Result<Worker> {
+        let db = key.db();
+        let handle = key.handle();
+        let (send, recv) = mpsc::sync_channel::<Job>(1);
+        let worker = Worker {
+            jobs: send,
+            busy: Arc::new(AtomicBool::new(false)),
+        };
+        let busy = Arc::clone(&worker.busy);
+        thread::Builder::new()
+            .name(format!("raspel-witness-{i}"))
+            .spawn(move || {
+                while let Ok(job) = recv.recv() {
+                    if Instant::now() >= job.deadline {
+                        busy.store(false, Ordering::Release);
+                        continue;
+                    }
+                    let result = match job.op {
+                        Op::Read => match node.load(db, handle) {
+                            Ok(r) => Ok(Reply::Loaded(Some(r))),
+                            Err(Error::Missing) => Ok(Reply::Loaded(None)),
+                            Err(e) => Err(e),
+                        },
+                        Op::Write(old, next) => node
+                            .commit(db, handle, old, &next)
+                            .map(|()| Reply::Stored(next)),
+                    };
+                    // Release before replying so the next phase can
+                    // dispatch immediately once it receives this vote.
+                    busy.store(false, Ordering::Release);
+                    let _ = job.tx.send((i, result));
+                }
+            })
+            .map_err(|_| Error::Unavailable)?;
+        Ok(worker)
+    }
+
+    pub(super) fn reconnect(
+        &mut self,
+        i: usize,
+        key: &Credentials,
+        node: Box<dyn Witness + Send>,
+    ) -> Result<()> {
+        // An expired round can still have an RPC in flight. Do not start
+        // another transport for that member until the old call returns.
+        let worker = &mut self.workers[i];
+        if worker.busy.load(Ordering::Acquire) {
+            return Err(Error::Unavailable);
+        }
+        *worker = Self::spawn(i, key, node)?;
+        Ok(())
     }
 
     pub(super) fn run(&self, jobs: Vec<(usize, Op)>) -> Result<Vec<(usize, Reply)>> {

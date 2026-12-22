@@ -394,6 +394,11 @@ fn timed_out_accept_never_votes_on_retry_but_its_charge_survives() {
     assert_eq!(h.admit(&candidate(A, &a)).err(), Some(Error::NoQuorum));
     wait.try_recv().unwrap();
     assert_eq!(nodes[0].record().head.revision, 4);
+    // A second transport may not overlap the timed-out RPC.
+    assert_eq!(
+        h.reconnect([0; 32], Box::new(nodes[0].clone())),
+        Err(Error::Unavailable)
+    );
     // The old RPC is still blocked. Two live members cannot authorize B.
     assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::NoQuorum));
     nodes[3].set(Fault::None);
@@ -488,6 +493,7 @@ fn a_single_equivocator_cannot_connect_two_disjoint_honest_minorities() {
 
 #[test]
 fn stdio_cluster_handles_process_loss_and_catches_up_after_restart() {
+    use std::path::Path;
     use std::process::{Child, Command, Stdio};
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let paths: Vec<_> = (0..4)
@@ -497,23 +503,22 @@ fn stdio_cluster_handles_process_loss_and_catches_up_after_restart() {
         .iter()
         .map(|path| Credentials::generate(Sqlite::create(path).unwrap().id()).unwrap())
         .collect();
+    let spawn = |path: &Path| -> (Child, Endpoint) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_raspel-witness"))
+            .arg("serve")
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let endpoint = Box::new(Channel::new(
+            child.stdout.take().unwrap(),
+            child.stdin.take().unwrap(),
+        ));
+        (child, endpoint)
+    };
     let connect = || {
-        let mut children: Vec<Child> = Vec::new();
-        let mut peers: Vec<Endpoint> = Vec::new();
-        for path in &paths {
-            let mut child = Command::new(env!("CARGO_BIN_EXE_raspel-witness"))
-                .arg("serve")
-                .arg(path)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            peers.push(Box::new(Channel::new(
-                child.stdout.take().unwrap(),
-                child.stdin.take().unwrap(),
-            )));
-            children.push(child);
-        }
+        let (children, peers): (Vec<_>, Vec<_>) = paths.iter().map(|p| spawn(p)).unzip();
         (
             QuorumHistory::new(&keys, ID, peers, TIME).unwrap(),
             children,
@@ -529,7 +534,15 @@ fn stdio_cluster_handles_process_loss_and_catches_up_after_restart() {
     children[1].kill().unwrap();
     children[1].wait().unwrap();
     assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::NoQuorum));
+    // Bring back one stopped process, keeping the two live transports
+    // and the entire history in place. Its own checkpoint predates A.
+    let id = Sqlite::open(&paths[0]).unwrap().id();
+    let (mut child, endpoint) = spawn(&paths[0]);
+    h.reconnect(id, endpoint).unwrap();
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    assert_eq!(h.threshold(), 3);
     drop(h);
+    assert!(child.wait().unwrap().success());
     for child in &mut children[2..] {
         assert!(child.wait().unwrap().success());
     }
@@ -537,7 +550,7 @@ fn stdio_cluster_handles_process_loss_and_catches_up_after_restart() {
     children[2].kill().unwrap();
     children[2].wait().unwrap();
     assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
-    assert_eq!(h.admit(&candidate(A, &a)).unwrap().revision(), 4);
+    assert_eq!(h.admit(&candidate(A, &a)).unwrap().revision(), 5);
     drop(h);
     for (i, child) in children.iter_mut().enumerate() {
         if i != 2 {
@@ -621,4 +634,35 @@ fn lost_cached_accept_acknowledgments_force_a_full_read_on_retry() {
     assert_eq!(h.admit(&candidate(A, &a)).err(), Some(Error::NoQuorum));
     assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
     assert!(nodes.iter().all(|n| n.0.lock().unwrap().loads == 2));
+}
+
+#[test]
+fn reconnect_keeps_membership_and_forces_a_fresh_read_for_one_member() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = session(&keys, &nodes).with_encrypted_cache();
+    enroll(&mut h);
+    let a = certify(POLICY, A).unwrap();
+    let b = certify(POLICY, B).unwrap();
+    assert_eq!(
+        h.reconnect([99; 32], Box::new(Node::default())),
+        Err(Error::Invalid)
+    );
+    h.reconnect([1; 32], Box::new(nodes[1].clone())).unwrap();
+    assert_eq!(h.admit(&candidate(A, &a)).unwrap().revision(), 2);
+    assert_eq!(
+        nodes.each_ref().map(|n| n.0.lock().unwrap().loads),
+        [1, 2, 1, 1]
+    );
+
+    // The host accidentally supplies another database. Its identity
+    // check fails on the next operation, so it cannot furnish a vote.
+    let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let wrong = Sqlite::create(&dir.path().join("other.db")).unwrap();
+    h.reconnect([1; 32], Box::new(wrong)).unwrap();
+    nodes[2].set(Fault::Offline);
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::NoQuorum));
+    h.reconnect([1; 32], Box::new(nodes[1].clone())).unwrap();
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    assert_eq!(h.threshold(), 3);
 }

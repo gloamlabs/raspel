@@ -2,7 +2,7 @@
 //! the intersection argument, partial charges and progress assumptions.
 use super::{
     random, successor, Candidate, Committed, Credentials, Error, Head, Record, Result, Witness,
-    MAX_SNAPSHOT,
+    WitnessId, MAX_SNAPSHOT,
 };
 use std::{thread, time::Duration};
 use zeroize::Zeroizing;
@@ -175,6 +175,22 @@ impl<'a> QuorumHistory<'a> {
     pub fn with_encrypted_cache(mut self) -> Self {
         self.cache = Some(Vec::new());
         self
+    }
+
+    /// Attach a fresh transport for an existing member. The host must
+    /// authenticate the same server before calling. No RPC or vote occurs
+    /// here. The next attempt reads this member before issuing a promise.
+    pub fn reconnect(&mut self, id: WitnessId, node: Box<dyn Witness + Send>) -> Result<()> {
+        let i = self
+            .keys
+            .iter()
+            .position(|key| key.db() == id)
+            .ok_or(Error::Invalid)?;
+        self.pool.reconnect(i, &self.keys[i], node)?;
+        if let Some(cache) = &mut self.cache {
+            cache.retain(|(member, _)| *member != i);
+        }
+        Ok(())
     }
 
     pub fn threshold(&self) -> usize {

@@ -98,6 +98,19 @@ Each client permits one outstanding RPC per member. A round waits for responses 
 
 On any error withhold execution. On `NoQuorum` retry admission with a new ballot after connectivity or contention improves. Reconnect failed transports using the identical roster. Never generate fresh credentials, lower the threshold or switch to another history mode. A partially completed first enrollment can leave a charge. Investigate missing history separately. There is no migration from single, paired or browser-only sessions in this release.
 
+### Reconnect one member
+
+After a broken stream, the host can authenticate a new connection to the same pinned authority and attach it to the existing session.
+
+```rust
+history.reconnect(pinned_database_id, Box::new(raspel_continuity::Channel::new(reader, writer)))?;
+let charged = history.admit(&candidate)?;
+```
+
+Use the database ID saved at provisioning. Verify the remote server identity before passing the stream to Raspel. The reconnect call only installs a transport. It has no network handshake or vote of its own. An unknown ID returns `Invalid`. An outstanding RPC, even one whose caller has timed out, returns `Unavailable` until the transport finishes or closes. A failed replacement leaves the old worker in place.
+
+The roster, threshold, handles and keys stay fixed. Only the reconnected member's cached ciphertext is discarded, forcing a read on the next attempt. That member can contribute a vote only after a live conditional write. A stale database can catch up under the normal quorum rules. No interrupted operation is automatically replayed. The [process test](tests/quorum.rs) stops two witnesses, recovers one in place, and checks that the recovered quorum still denies an incompatible answer.
+
 ### Reuse encrypted predecessors
 
 For a long-lived client with little write contention, enable the cache when creating the session.
