@@ -44,6 +44,7 @@ jobs:
       - name: Check witnessed disclosure history
         working-directory: continuity
         run: |
+          python3 model/check.py
           cargo fmt --check
           cargo test --locked
           cargo clippy --locked --offline --all-targets -- -D warnings

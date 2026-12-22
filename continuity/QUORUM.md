@@ -4,7 +4,7 @@ A wallet asks whether 5,000 remains after paying a fee of 100. A later request c
 
 `QuorumHistory` orders **permission to disclose** across trusted clients. Each client verifies the candidate and computes its cumulative disclosure locally. Independent witnesses store randomized ciphertexts and apply conditional updates. They never execute the private program or vote on its meaning.
 
-This is an experimental, permissioned protocol for fixed inputs. It has no public ledger, transferable quorum certificate, membership changes or guarantee against a compromised client. The safety argument below is informal. This implementation has not had an independent audit.
+This is an experimental, permissioned protocol for fixed inputs. It has no public ledger, transferable quorum certificate, membership changes or guarantee against a compromised client. The ordering argument has a machine-checked abstraction. Its connection to the implementation remains informal. This implementation has not had an independent audit.
 
 ## Try it
 
@@ -58,6 +58,18 @@ Fix a ballot b acknowledged by an accept quorum. Consider any higher ballot c fo
 * By induction over ballots, K(d) ⪰ K(b), and the verified transition gives K(c) ⪰ K(d). Unique ballots and one intended value per ballot exclude conflicting equal-ballot proposals.
 
 Two approvals are thus ordered by refinement even when their responses arrive out of order. This covers deterministic answers on the same fixed data. Actual execution, slot routing, input identity, side channels and all access paths remain host responsibilities.
+
+## Ordering beyond three ballots
+
+Run `python3 continuity/model/check.py` with Z3 installed. The [Horn clauses](model/ordering.smt2) express three obligations without a roster-size or ballot-count cutoff. Positive integers model the order of any finite sequence of distinct ballots. Pick any lower decision b, higher proposal c and one arbitrary fact established by b.
+
+1. Count distinct votes. If every common voter were faulty, the union of the two successful sets would exceed the roster.
+2. Choose a correct common voter. Its promise and acceptance transitions record the value reported at c even when the acknowledgment at b arrives late. Whenever both events occur, the reported acceptance is at least b and below c.
+3. Follow the selected predecessor. It must rank at least as high as that report. Give all earlier proposals below b permission to lack the chosen fact. An authenticated proposal at b includes it, and every later proposal inherits the selected predecessor's facts. The model asks whether a proposal above b can ever lack the fact.
+
+Z3 reports `unsat` for the combined bad state. Five negative controls must each produce `sat` by shortening either quorum, losing a prior acceptance, selecting stale history or discarding an inherited fact. CI rejects timeouts and unknown answers.
+
+This proves properties of the abstract rules only. It relies on distinct authenticated members, unique ballots, durable conditional writes, trusted proposers, a correct monotone join and a fixed fault set. It does not prove the Rust code implements those rules, prove the cryptography, establish progress or model side channels. The separate bounded explorer below exercises competing proposals and actual voter combinations.
 
 ## Bounded check of the ordering argument
 
