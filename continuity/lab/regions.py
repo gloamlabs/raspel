@@ -183,13 +183,14 @@ class Remote:
             raise ValueError("Invalid witness ID")
         (folder / "session.bin").write_bytes(wid + secrets.token_bytes(64))
         self.rpcs = 0
+        self.retired = False
 
     async def forward(self, reader, writer):
         try:
             async with socket(self.url + "/rpc") as ws:
                 self.rpcs += 1
                 await relay(ws, reader, writer)
-        except (OSError, ConnectionClosed, TimeoutError):
+        except (OSError, WebSocketException, TimeoutError):
             pass
         finally:
             writer.close()
@@ -204,6 +205,32 @@ class Remote:
                 raise RuntimeError("Unconfirmed control")
         if action != "exit":
             self.step += 1
+
+
+def confirm_teardown(slot):
+    run = os.environ["GITHUB_RUN_ID"]
+    repo = os.environ["GITHUB_REPOSITORY"]
+    deadline = time.monotonic() + 80
+    while time.monotonic() < deadline:
+        jobs = json.loads(
+            subprocess.check_output(
+                ["gh", "api", f"repos/{repo}/actions/runs/{run}/jobs"], timeout=15
+            )
+        )["jobs"]
+        for job in jobs:
+            if job["name"] == f"slot-{slot}" and job["status"] == "completed":
+                if job["conclusion"] != "success" or not any(
+                    step["name"] == "Remove relay and test identities"
+                    and step["conclusion"] == "success"
+                    for step in job["steps"]
+                ):
+                    raise RuntimeError("Witness teardown failed")
+                print(
+                    f"Confirmed completed job {job['id']} for slot {slot}", flush=True
+                )
+                return
+        time.sleep(4)
+    raise TimeoutError(f"Job {slot} still active")
 
 
 async def client(root, publics, local=False):
@@ -267,11 +294,29 @@ async def client(root, publics, local=False):
         await nodes[1].control("start")
         await trial("all restored, repeat", a, "ALLOW")
         await trial("all restored, changed", b, "DENY")
+
+        # Keep the original transport and roster. Exercise the failed paths
+        # even after the corresponding runner and relay are gone.
+        async def retire(i):
+            await nodes[i].control("exit")
+            nodes[i].retired = True
+            if not local:
+                await asyncio.to_thread(confirm_teardown, i)
+
+        await retire(2)
+        await trial("2 gone, original history", b, "DENY")
+        subject = secrets.token_hex(32)
+        await trial("2 gone, fresh subject", a, "ALLOW")
+        await trial("2 gone, changed", b, "DENY")
+        await retire(3)
+        await trial("2 and 3 gone, repeat", a, "BLOCK")
+        subject = secrets.token_hex(32)
+        await trial("2 and 3 gone, fresh subject", a, "BLOCK")
     finally:
         for s in servers:
             s.close()
         results = await asyncio.gather(
-            *(n.control("exit") for n in nodes), return_exceptions=True
+            *(n.control("exit") for n in nodes if not n.retired), return_exceptions=True
         )
         if any(results):
             raise RuntimeError("Check witness job cleanup")
