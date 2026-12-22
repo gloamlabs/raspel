@@ -29,12 +29,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Build test binaries
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check websockets==15.0.1
-          cargo build --manifest-path continuity/Cargo.toml --release --locked --bins
       - name: Open temporary relay for pinned TLS
         if: matrix.slot != 'client'
         run: |
@@ -58,6 +52,21 @@ jobs:
             sleep 1
           done
           tail relay.log
+          exit 1
+      - name: Build test binaries
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check websockets==15.0.1
+          cargo build --manifest-path continuity/Cargo.toml --release --locked --bins
+      - name: Check public hostname propagation before sharing
+        if: matrix.slot != 'client'
+        run: |
+          for attempt in {1..45}; do
+            if getent ahostsv4 "${ENDPOINT#wss://}" >/dev/null; then exit 0; fi
+            sleep 3
+          done
+          echo "Temporary relay DNS unavailable"
           exit 1
       - name: Generate disposable identities
         run: '"$RUNNER_TEMP/venv/bin/python" continuity/lab/regions.py prepare'

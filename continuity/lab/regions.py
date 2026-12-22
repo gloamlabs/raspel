@@ -252,7 +252,7 @@ async def client(root, publics, local=False):
 
         # Wait for each relay to accept traffic before enrollment. Never retry a write.
         async def ready(n):
-            for attempt in range(30):
+            for attempt in range(75):
                 try:
                     async with socket(n.url + "/ready") as ws:
                         if await asyncio.wait_for(ws.recv(), 3) == "ready":
