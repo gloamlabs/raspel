@@ -133,6 +133,48 @@ fn one_honest_intersection_survives_lying_ack_replay_and_changing_outages() {
 }
 
 #[test]
+fn two_dishonest_witnesses_cannot_outvote_the_only_current_copy() {
+    let keys = keys(7);
+    let nodes: [Node; 7] = Default::default();
+    let mut h = session(&keys, &nodes);
+    enroll(&mut h);
+    let a = certify(POLICY, A).unwrap();
+    let b = certify(POLICY, B).unwrap();
+    // 0 and 1 acknowledge without storing either write. The first charge
+    // reaches honest positions 2, 3 and 4. Positions 5 and 6 remain stale.
+    for n in &nodes[..2] {
+        n.set(Fault::Lie);
+    }
+    for n in &nodes[5..] {
+        n.set(Fault::Offline);
+    }
+    assert_eq!(h.admit(&candidate(A, &a)).unwrap().revision(), 2);
+
+    // Four stale responses cannot authorize anything. The fifth member
+    // carries the only current state across the two successful quorums.
+    for n in &nodes[2..5] {
+        n.set(Fault::Offline);
+    }
+    for n in &nodes[5..] {
+        n.set(Fault::None);
+    }
+    let mut restored = session(&keys, &nodes);
+    assert_eq!(
+        restored.admit(&candidate(B, &b)).err(),
+        Some(Error::NoQuorum)
+    );
+    nodes[4].set(Fault::None);
+    assert_eq!(restored.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    for n in &nodes[..2] {
+        n.set(Fault::Offline);
+    }
+    for n in &nodes[2..4] {
+        n.set(Fault::None);
+    }
+    assert_eq!(restored.admit(&candidate(A, &a)).unwrap().revision(), 4);
+}
+
+#[test]
 fn invalid_high_revision_does_not_poison_quorum_or_count_as_a_vote() {
     let keys = keys(4);
     let nodes: [Node; 4] = Default::default();

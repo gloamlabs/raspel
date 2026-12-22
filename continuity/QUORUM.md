@@ -61,9 +61,18 @@ Two approvals are thus ordered by refinement even when their responses arrive ou
 
 ## Bounded check of the ordering argument
 
-The [executable model](tests/quorum_model.rs) explores three ordered ballots at four witnesses. One arbitrary witness can acknowledge every write, hide its state or replay any already issued lower proposal. The model enumerates successful prepares and accepts by the three correct witnesses in any order. It abstracts away failed writes, deadlines and cryptography. Each proposal adds a distinct symbolic fact so the checker can detect a missing ancestor even when two real questions would disclose the same information.
+The [executable model](tests/quorum_model.rs) explores three ordered ballots with one or two arbitrary witnesses. Faulty members may acknowledge every write, hide state or replay any previously issued lower proposal. The model enumerates successful prepares and accepts by correct members in any order. Each proposal adds a distinct symbolic fact. For each lower ballot that can collect a quorum, every higher issued proposal must contain its entire ancestry.
 
-For each lower ballot that can collect a quorum, every higher issued proposal must contain its entire ancestry. The model visited **31,308 distinct states** with a three-vote threshold and found no violation. As a negative control, reducing the threshold to two produced a violation. This checks a finite abstraction. It does not establish the correctness of unbounded executions or the RPC implementation.
+| Votes in each phase | Arbitrary members | Symmetry classes checked | Labeled states represented |
+|---|---:|---:|---:|
+| 3 of 4 | 1 | 5,965 | 31,308 |
+| 5 of 7 | 2 | 182,881 | 14,828,160 |
+
+The checker groups states that differ only by renaming correct witnesses. Each witness carries its whole voting history across all three ballots when renamed. This preserves which members were present in both quorums. Counting distinct permutations of each class recovers the number of labeled states represented. For four witnesses the test also explores all labeled states directly and checks that the totals agree.
+
+No ancestry violation appeared in either bounded model. Reducing just the prepare threshold by one produced a counterexample, as did reducing just the accept threshold. The [Rust integration test](tests/quorum.rs) simulates seven members with two dishonest witnesses. When the reachable members change, four stale records and a single current one still lead to denial of the incompatible answer.
+
+The model abstracts away failed writes, deadlines and cryptography. These results cover a finite abstraction. They do not establish correctness of unbounded executions or the RPC implementation.
 
 ```sh
 cargo test --manifest-path continuity/Cargo.toml --locked --test quorum_model -- --nocapture
