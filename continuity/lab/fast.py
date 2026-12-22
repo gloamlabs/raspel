@@ -57,7 +57,9 @@ async def run(root, nodes):
             timeout=30,
         )
         if any(n.rpcs != 3 for n in nodes):
-            raise RuntimeError("Incomplete enrollment")
+            raise RuntimeError(
+                f"Incomplete enrollment, stream counts {[n.rpcs for n in nodes]}"
+            )
         subjects = [secrets.token_hex(32) for _ in range(2)]
         questions = [secrets.token_hex(32) for _ in range(2)]
         for label, cmd, s, q, expected in rows:
@@ -82,3 +84,5 @@ async def run(root, nodes):
             )
             if verdict != expected:
                 raise RuntimeError("Unexpected decision")
+            # Outside the measured interval. No new RPC or retry.
+            await asyncio.gather(*(node.drain() for node in nodes))

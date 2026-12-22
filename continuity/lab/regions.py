@@ -307,6 +307,16 @@ class Remote:
         finally:
             writer.close()
 
+    async def drain(self):
+        # A fast bridge may exit before its fourth RPC has even received
+        # "connected". Let this adapter finish that stream and consume its
+        # end markers before changing the fixture or resetting counters.
+        async with self.lock:
+            if self.ws is None:
+                raise RuntimeError("No live carrier")
+            pong = await self.ws.ping()
+            await asyncio.wait_for(pong, 8)
+
     async def control(self, action):
         if action != "exit" and action != steps(self.i)[self.step]:
             raise ValueError("Unexpected control")
