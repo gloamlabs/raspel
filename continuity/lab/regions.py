@@ -91,20 +91,40 @@ def download(root, slot):
 
 
 async def relay(ws, reader, writer):
+    # One ordered, full-duplex stream at a time. Both directions must
+    # consume an empty end marker before another RPC may use this carrier.
     async def incoming():
-        async for data in ws:
+        while True:
+            data = await ws.recv()
             if not isinstance(data, bytes):
-                break
-            writer.write(data)
-            await writer.drain()
+                raise ConnectionError("Unexpected relay frame")
+            if not data:
+                if not writer.is_closing():
+                    try:
+                        writer.write_eof()
+                    except OSError:
+                        # A timed-out Rust caller can already have reset its
+                        # TCP socket. Both end markers still fence this RPC.
+                        writer.close()
+                return
+            if not writer.is_closing():
+                try:
+                    writer.write(data)
+                    await writer.drain()
+                except OSError:
+                    writer.close()
 
     async def outgoing():
-        while chunk := await reader.read(65536):
-            await ws.send(chunk)
+        try:
+            while chunk := await reader.read(65536):
+                await ws.send(chunk)
+        except OSError:
+            pass
+        await ws.send(b"")
 
     pair = [asyncio.create_task(f()) for f in (incoming, outgoing)]
     try:
-        await asyncio.wait(pair, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.gather(*pair)
     finally:
         for task in pair:
             task.cancel()
@@ -125,8 +145,25 @@ async def witness(root, i, public, port, ready=None):
     async def accept(ws):
         nonlocal index
         try:
-            if ws.request.path == "/control":
-                key = await asyncio.wait_for(ws.recv(), 4)
+            if ws.request.path != "/lab":
+                return
+            r, w = await asyncio.open_connection(
+                "127.0.0.1", int(node.addr.split(":")[1])
+            )
+            w.close()
+            await w.wait_closed()
+            await ws.send("ready")
+            async for key in ws:
+                if key == "rpc":
+                    if node.process.poll() is not None:
+                        await ws.send("offline")
+                        continue
+                    r, w = await asyncio.open_connection(
+                        "127.0.0.1", int(node.addr.split(":")[1])
+                    )
+                    await ws.send("connected")
+                    await asyncio.wait_for(relay(ws, r, w), 12)
+                    continue
                 if not isinstance(key, str) or len(key) != 64:
                     return
                 value = digest(key)
@@ -148,16 +185,6 @@ async def witness(root, i, public, port, ready=None):
                     node.start()
                 print(f"witness {i} {action} confirmed", flush=True)
                 await ws.send(action)
-            elif ws.request.path in ("/rpc", "/ready") and node.process.poll() is None:
-                r, w = await asyncio.open_connection(
-                    "127.0.0.1", int(node.addr.split(":")[1])
-                )
-                if ws.request.path == "/ready":
-                    w.close()
-                    await w.wait_closed()
-                    await ws.send("ready")
-                else:
-                    await asyncio.wait_for(relay(ws, r, w), 12)
         except (OSError, ConnectionClosed, asyncio.TimeoutError):
             pass
 
@@ -177,7 +204,7 @@ async def witness(root, i, public, port, ready=None):
 def socket(url):
     return connect(
         url,
-        open_timeout=4,
+        open_timeout=12,
         close_timeout=1,
         compression=None,
         max_size=65536,
@@ -204,13 +231,31 @@ class Remote:
         self.rpcs = 0
         self.retired = False
 
+        self.ws = None
+        self.lock = asyncio.Lock()
+
     async def forward(self, reader, writer):
         try:
-            async with socket(self.url + "/rpc") as ws:
-                self.rpcs += 1
-                await relay(ws, reader, writer)
-        except (OSError, WebSocketException, asyncio.TimeoutError):
-            pass
+            async with self.lock:
+                if self.ws is None or self.retired:
+                    return
+                try:
+                    await self.ws.send("rpc")
+                    state = await asyncio.wait_for(self.ws.recv(), 4)
+                    if state == "offline":
+                        return
+                    if state != "connected":
+                        raise ConnectionError("Bad relay state")
+                    self.rpcs += 1
+                    await asyncio.wait_for(relay(self.ws, reader, writer), 12)
+                except (OSError, WebSocketException, asyncio.TimeoutError) as exc:
+                    print(
+                        "Discarding incomplete carrier",
+                        self.i,
+                        type(exc).__name__,
+                        flush=True,
+                    )
+                    await self.ws.close()
         finally:
             writer.close()
 
@@ -218,12 +263,16 @@ class Remote:
         if action != "exit" and action != steps(self.i)[self.step]:
             raise ValueError("Unexpected control")
         key = self.keys[-1 if action == "exit" else self.step]
-        async with socket(self.url + "/control") as ws:
-            await ws.send(key)
-            if await asyncio.wait_for(ws.recv(), 6) != action:
+        async with self.lock:
+            if self.ws is None:
+                raise RuntimeError("No live carrier")
+            await self.ws.send(key)
+            if await asyncio.wait_for(self.ws.recv(), 8) != action:
                 raise RuntimeError("Unconfirmed control")
-        if action != "exit":
-            self.step += 1
+            if action == "exit":
+                await self.ws.close()
+            else:
+                self.step += 1
 
 
 def confirm_teardown(slot):
@@ -268,10 +317,10 @@ async def client(root, publics, local=False):
         async def ready(n):
             for attempt in range(75):
                 try:
-                    async with socket(n.url + "/ready") as ws:
-                        if await asyncio.wait_for(ws.recv(), 3) == "ready":
-                            print(f"Witness {n.i} reachable", flush=True)
-                            return
+                    n.ws = await socket(n.url + "/lab")
+                    if await asyncio.wait_for(n.ws.recv(), 8) == "ready":
+                        print(f"Witness {n.i} reachable", flush=True)
+                        return
                 except (OSError, WebSocketException, asyncio.TimeoutError) as error:
                     if attempt % 5 == 0:
                         print(
@@ -283,6 +332,9 @@ async def client(root, publics, local=False):
                             ),
                             flush=True,
                         )
+                if n.ws is not None:
+                    await n.ws.close()
+                    n.ws = None
                 await asyncio.sleep(2)
             raise RuntimeError(f"Witness {n.i} unreachable")
 
