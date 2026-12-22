@@ -1,0 +1,83 @@
+name: Inter-runner witness test
+on:
+  workflow_dispatch:
+  push:
+    branches: [test/regions]
+    paths: [continuity/lab/regions.py, .github/workflows/regions.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - {slot: client, runner: ubuntu-24.04}
+          - {slot: '0', runner: ubuntu-24.04}
+          - {slot: '1', runner: ubuntu-22.04}
+          - {slot: '2', runner: ubuntu-24.04-arm}
+          - {slot: '3', runner: ubuntu-22.04-arm}
+    name: slot-${{ matrix.slot }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      SLOT: ${{ matrix.slot }}
+      RUSTUP_TOOLCHAIN: '1.97.1'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build test binaries
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check websockets==15.0.1
+          cargo build --manifest-path continuity/Cargo.toml --release --locked --bins
+      - name: Open temporary relay for pinned TLS
+        if: matrix.slot != 'client'
+        run: |
+          cd "$RUNNER_TEMP"
+          case "$(uname -m)" in
+            x86_64) arch=amd64; sha=758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2 ;;
+            aarch64) arch=arm64; sha=4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947 ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 2 -o cloudflared "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-$arch"
+          echo "$sha  cloudflared" | sha256sum -c -
+          chmod 700 cloudflared
+          ./cloudflared tunnel --no-autoupdate --url http://127.0.0.1:18070 >relay.log 2>&1 </dev/null &
+          echo "$!" > relay.pid
+          for attempt in {1..45}; do
+            if grep -qE 'https://[a-z0-9-]+\.trycloudflare\.com' relay.log; then
+              host=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' relay.log | head -1)
+              echo "ENDPOINT=wss://${host#https://}" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          tail relay.log
+          exit 1
+      - name: Generate disposable identities
+        run: '"$RUNNER_TEMP/venv/bin/python" continuity/lab/regions.py prepare'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pins-${{ matrix.slot }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/raspel-lab/public/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Exercise the distributed quorum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/venv/bin/python" -u continuity/lab/regions.py run'
+      - name: Remove relay and test identities
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/relay.pid" ]]; then
+            pid=$(cat "$RUNNER_TEMP/relay.pid")
+            if [[ "$(readlink /proc/$pid/exe)" == "$RUNNER_TEMP/cloudflared" ]]; then
+              kill "$pid"
+            fi
+          fi
+          rm -rf -- "${RUNNER_TEMP:?}/raspel-lab"

@@ -139,11 +139,15 @@ def terminate(process):
 
 
 class Local:
-    def __init__(self, folder):
+    def __init__(self, folder, *, existing_id=None):
         self.folder = folder
         self.binary = LOCAL / "raspel-witness"
         self.db = folder.parent / "store.db"
-        self.id = bytes.fromhex(command(self.binary, "init", self.db).decode().strip())
+        self.id = (
+            existing_id
+            if existing_id is not None
+            else bytes.fromhex(command(self.binary, "init", self.db).decode().strip())
+        )
         self.blank = self.db.read_bytes()
         self.addr = "127.0.0.1:0"
         self.process = None
