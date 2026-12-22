@@ -1,0 +1,81 @@
+// The worker owns all storage and proof state. No release is authorized
+// until its transaction has completed.
+export interface Policy {
+  readonly policy: string
+  readonly transition: string
+}
+export interface Session extends Policy {
+  readonly id: string
+}
+export interface Predicate {
+  /** Stable opaque identities for every subject in the same predicate. */
+  readonly subjects: readonly string[]
+  /** Stable identity of the exact question, including its parameters. The SDK also binds the subject set. */
+  readonly predicate: string
+}
+export type Request =
+  | { op: "verify", config: Policy, program: string }
+  | { op: "create" | "advance", config: Session }
+  | { op: "admit", config: Session, program: string }
+  | { op: "predicate", config: Predicate }
+
+export class Raspel {
+  readonly #url: string
+
+  /** Serve worker.js and raspel.wasm together on the page's origin. */
+  constructor(workerUrl: string | URL) {
+    const url = new URL(workerUrl, location.href)
+    if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) {
+      throw new Error("Raspel requires a same-origin worker")
+    }
+    this.#url = url.href
+  }
+
+  /** An independent proof. Does not authorize against saved history. */
+  verify(config: Policy, program: string): Promise<boolean> {
+    return this.#run({ op: "verify", config, program })
+  }
+
+  /** Create exactly once. An existing id is never overwritten. */
+  create(config: Session): Promise<boolean> {
+    return this.#run({ op: "create", config })
+  }
+
+  /** Atomically charge the proposed program against a saved session. */
+  admit(config: Session, program: string): Promise<boolean> {
+    return this.#run({ op: "admit", config, program })
+  }
+
+  /** Advance an existing session along its pinned transition. */
+  advance(config: Session): Promise<boolean> {
+    return this.#run({ op: "advance", config })
+  }
+
+  /** At most one distinct Boolean question per subject across all readers.
+   * Registers unseen subjects on first use. Replays must match exactly. */
+  admitPredicate(config: Predicate): Promise<boolean> {
+    return this.#run({ op: "predicate", config })
+  }
+
+  #run(request: Request): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(this.#url, { type: "module" })
+      const fail = () => {
+        clearTimeout(timer)
+        worker.terminate()
+        reject(new Error("Raspel could not verify or save this disclosure"))
+      }
+      const timer = setTimeout(fail, 15_000)
+      worker.onerror = fail
+      worker.onmessageerror = fail
+      worker.onmessage = ({ data }) => {
+        if (data !== "verified" && data !== "denied") return fail()
+        clearTimeout(timer)
+        worker.terminate()
+        // A denied string would be truthy in an ordinary JavaScript guard.
+        resolve(data === "verified")
+      }
+      try { worker.postMessage(request) } catch { fail() }
+    })
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@raspel/browser",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./worker.js": "./dist/worker.js",
+    "./raspel.wasm": "./dist/raspel.wasm"
+  },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "tsc && cargo build --locked --release --manifest-path ../compiler/Cargo.toml --target wasm32-unknown-unknown --example browser && node -e \"require('fs').copyFileSync('../compiler/target/wasm32-unknown-unknown/release/examples/browser.wasm','dist/raspel.wasm')\"",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.0",
+    "typescript": "5.9.3"
+  }
+}

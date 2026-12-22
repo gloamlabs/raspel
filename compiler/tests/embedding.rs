@@ -188,3 +188,22 @@ fn native_adapter_matches_cli_for_a_coalition_and_integer_domains() {
         Verdict::Denied
     );
 }
+
+#[test]
+fn bounded_snapshot_checks_binding_and_preserves_past_floors() {
+    use raspel::api::BoundedSession;
+    let rules = include_str!("../../examples/transitions/wallet.rpl");
+    let edge = include_str!("../../examples/transitions/top-up.rpt");
+    let two = include_str!("../../examples/transitions/at-least-2.ras");
+    let three = include_str!("../../examples/transitions/at-least-3.ras");
+    let mut state = BoundedSession::new(rules, edge).unwrap().unwrap();
+    assert_eq!(state.admit(two), Ok(Verdict::Verified));
+    assert_eq!(state.advance(), Ok(Verdict::Verified));
+    let frame = state.snapshot();
+    assert!(BoundedSession::restore(rules, "assume true;", &frame).is_err());
+    assert!(BoundedSession::restore(rules, edge, &frame[..frame.len() - 1]).is_err());
+    let mut restored = BoundedSession::restore(rules, edge, &frame).unwrap();
+    assert_eq!(restored.admit(three), Ok(Verdict::Denied));
+    assert_eq!(restored.snapshot(), frame);
+    assert_eq!(restored.admit(two), Ok(Verdict::Verified));
+}

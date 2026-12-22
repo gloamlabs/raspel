@@ -1,0 +1,72 @@
+# Raspel browser SDK
+
+Run the [bounded Rust checker](../docs/bounded-memory.md) in a dedicated Web Worker. Your host supplies the policy, the transition relation and a proposed program. Raspel checks **all possible answers** before the host discloses anything. The verifier takes no actual wallet balance. There is no remote solver or Z3 dependency in this build.
+
+## Build from the checkout
+
+Requires Rust, Node.js 20 or newer and npm. This package is local to the repository.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cd sdk
+npm ci --ignore-scripts
+npm run build
+npx playwright install chromium webkit
+npm test
+```
+
+Serve `dist/worker.js` and `dist/raspel.wasm` together in the same directory on your application origin. Import `dist/index.js` as an ES module or install the built checkout as a local path dependency. TypeScript declarations are included. Allow same-origin workers, same-origin asset fetches and Wasm compilation in your content security policy. Test on localhost or HTTPS.
+
+## A disclosure across two days
+
+```ts
+import { Raspel, type Session } from "@raspel/browser"
+
+const sdk = new Raspel("/raspel/worker.js")
+const wallet: Session = {
+  id: "example-wallet",
+  policy: `input balance: Int;
+    assume balance >= 0 && balance <= 5;
+    observer shop budget 2;
+    allow shop balance >= 2;
+    allow shop balance >= 3;
+    retain shop 2 values of balance;`,
+  transition: "assume next_balance >= prev_balance;",
+}
+const two = "input balance: Int; reveal balance >= 2 to shop;"
+const three = "input balance: Int; reveal balance >= 3 to shop;"
+
+// Provision once. Resume with the same configuration on subsequent visits.
+if (await sdk.create(wallet) !== true) throw new Error("Invalid baseline")
+if (await sdk.admit(wallet, two) !== true) throw new Error("Refused")
+if (await sdk.advance(wallet) !== true) throw new Error("Cannot advance")
+console.log(await sdk.admit(wallet, three)) // false
+console.log(await sdk.admit(wallet, two))   // true
+```
+
+If yesterday's answer was yes and today's answer to the second question were no, both balances would have to equal 2. The policy requires at least two possible values per day. The checker rejects that question for everyone. The host must deliver an answer only for the exact approved program, inputs and transition model.
+
+| Operation | Effect |
+| --- | --- |
+| `verify(config, program)` | Independent check from a new baseline. Does not consult or update saved history. |
+| `create(session)` | Validate and initialize a new session. Refuses to replace an existing ID. |
+| `admit(session, program)` | Recheck a candidate against the saved summary and commit only on success. |
+| `advance(session)` | Apply the pinned transition and preserve prior disclosure obligations. |
+| `admitPredicate({ subjects, predicate })` | Atomically register one distinct Boolean question per subject for a single audience of all readers. |
+
+**Await the result. Only `true` authorizes continuation.** Block the disclosure on `false` and on every exception. Never create a new session as a fallback. Changed policy or transition text, missing saved histories for admit or advance, unsupported input domains, worker failures and storage errors reject the promise.
+
+## What the browser remembers
+
+For a policy with budget b, each prior-knowledge class permits at most 2^b distinct observable transcripts. A new answer splits the existing classes. The bounded proof tracks which states remain possible in each class, which distinctions are authorized, and the support obligations for earlier epochs. Equal future obligations can be represented once while keeping their multiplicities. [The Rust implementation](../compiler/src/runtime/bounded.rs) stores a proof summary in the CLI snapshot format. It does not keep a release log or actual answers.
+
+Each request loads Wasm before opening a [read-write IndexedDB transaction](https://www.w3.org/TR/IndexedDB-3/#transaction-scheduling). The worker reads all affected rows, computes synchronously, stages the updates, then writes the entire batch. An approval is delivered only after transaction completion. Two tabs sharing storage therefore cannot both spend the same remaining budget. A crash after commit and before delivery may conservatively charge an unused approval. There is no automatic retry of an epoch advance.
+
+The special predicate method treats a different question as an independent Boolean fact. One question has at most two possible transcripts, two independent questions have four. One bit therefore permits the first and exact repeats. The SDK also binds the full sorted subject set. A partial overlap blocks the entire batch. This deliberately conservative rule can reject a weaker follow-up. The trusted host must supply stable opaque subject IDs and canonical predicate IDs for fixed facts. This convenience method initializes unseen subjects on first use. General sessions require explicit creation.
+
+## Boundaries
+
+- The browser uses the bounded fragment with Bool and Int inputs, up to 512 candidate regions, one wide integer axis, a 1 MiB proof summary and 64 KiB per source field. A predicate request covers 1–32 unique subjects. Storage increases with the number of sessions and subjects. For general SMT proofs use the [Rust API](../examples/embedding/README.md).
+- Sessions belong to one origin and browser storage partition. They are not shared across devices, profiles, private windows or other origins. [Browser eviction](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria), clearing site data and rollback can lose history. The app owns continuity and must protect the IDs, checker assets, policy and storage. This is not tamper-resistant storage.
+- Policy and transition source text, session IDs, predicate IDs, subject IDs and proof summaries are readable by same-origin scripts. Keep secrets out of them. A digest can still be linkable or guessable.
+- The host controls the actual output. The SDK does not execute proposed programs, intercept unrelated browser traffic, check cryptographic proofs or enforce what a different application releases.

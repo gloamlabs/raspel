@@ -49,7 +49,7 @@ cargo build --manifest-path compiler/Cargo.toml --locked --release --target wasm
 node examples/embedding/wasm.mjs
 ```
 
-The demo compiles the example policy and programs into Wasm. Its only import is `host.solve`. The Node host invokes local Z3 for each query. The test also checks that a missing solver and an unknown answer both stop admission. This is a sample host interface with a 1 KiB reply buffer. A browser integration would need its own solver adapter.
+The demo compiles the example policy and programs into Wasm. Its only import is `host.solve`. The Node host invokes local Z3 for each query. The test also checks that a missing solver and an unknown answer both stop admission. This is a sample host interface with a 1 KiB reply buffer. For browser verification without a solver, use the [bounded TypeScript SDK](../../sdk/README.md).
 
 ## Host responsibilities
 

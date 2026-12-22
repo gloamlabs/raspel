@@ -157,3 +157,49 @@ pub fn z3(script: &str) -> Result<String> {
 pub fn prove(rules: &str, source: &str, integers: Integers) -> Result<Report> {
     Checker::new(rules, integers)?.explain(source, &z3)
 }
+
+/// Solver-free proof over a fixed partition of Boolean or integer inputs.
+/// Only a trusted host may supply snapshots. Store them atomically and
+/// protect them against replacement, deletion and rollback.
+pub struct BoundedSession(crate::runtime::bounded::Session);
+
+impl BoundedSession {
+    /// Validate the input domain, policy and total transition relation.
+    /// Returns None when the policy already fails at the initial state.
+    pub fn new(policy: &str, transition: &str) -> Result<Option<Self>> {
+        Ok(crate::runtime::bounded::Session::new(policy.into(), transition.into())?.map(Self))
+    }
+
+    /// Bind a saved CLI-compatible frame to the exact expected policy.
+    /// The summary is checked against the domain on each subsequent step.
+    pub fn restore(policy: &str, transition: &str, saved: &str) -> Result<Self> {
+        let session = crate::runtime::bounded::Session::decode(saved)?;
+        if !session.matches(policy, transition) {
+            return Err("bounded policy or transition changed".into());
+        }
+        Ok(Self(session))
+    }
+
+    /// Snapshot the policy, transition and current proof summary.
+    pub fn snapshot(&self) -> String {
+        self.0.snapshot()
+    }
+
+    /// Account for every possible release in this program.
+    pub fn admit(&mut self, source: &str) -> Result<Verdict> {
+        self.step(Some(source))
+    }
+
+    /// Move to the next epoch, retaining obligations from every prior epoch.
+    pub fn advance(&mut self) -> Result<Verdict> {
+        self.step(None)
+    }
+
+    fn step(&mut self, source: Option<&str>) -> Result<Verdict> {
+        Ok(if self.0.step(source)? {
+            Verdict::Verified
+        } else {
+            Verdict::Denied
+        })
+    }
+}

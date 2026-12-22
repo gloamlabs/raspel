@@ -352,16 +352,23 @@ impl Session {
         Ok(state)
     }
 
+    pub(crate) fn snapshot(&self) -> String {
+        let mut out = format!("{MAGIC}\n");
+        for source in [&self.rules, &self.edge, &self.summary] {
+            out.push_str(&format!("{}\n", source.len()));
+            out.push_str(source);
+        }
+        out
+    }
+
+    pub(crate) fn matches(&self, rules: &str, edge: &str) -> bool {
+        self.rules == rules && self.edge == edge
+    }
+
     pub(crate) fn save(&self, dir: &std::path::Path, file: &str) -> Result<()> {
         use std::io::Write;
-        crate::storage::replace(dir, file, |out| {
-            writeln!(out, "{MAGIC}")?;
-            for s in [&self.rules, &self.edge, &self.summary] {
-                super::frame(out, s)?;
-            }
-            Ok(())
-        })
-        .map_err(|e| format!("cannot commit bounded session: {e}"))
+        crate::storage::replace(dir, file, |out| out.write_all(self.snapshot().as_bytes()))
+            .map_err(|e| format!("cannot commit bounded session: {e}"))
     }
 
     pub(crate) fn report(&self) -> Result<()> {
