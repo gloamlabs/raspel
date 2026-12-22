@@ -116,6 +116,45 @@ impl Slot {
     }
 }
 
+/// Local diagnostics for the last transition attempt. Bit i denotes the
+/// pinned position i. These masks are neither receipts nor authorization.
+/// Keep them on the trusted host, away from the disclosure recipient.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuorumReport {
+    /// Usable predecessors, including authenticated cache predictions.
+    pub predecessors: u16,
+    /// Successful conditional promise writes.
+    pub prepared: u16,
+    /// Successful conditional accept writes.
+    pub accepted: u16,
+    /// Unusable record (failed authentication, decoding or revision bounds).
+    pub invalid: u16,
+    /// Missing, older or conflicting head after an authenticated observation.
+    pub regressed: u16,
+}
+
+// Physical heads are comparable only within a single pinned position.
+// Observations survive failed attempts and transport replacement. Neither
+// a transport failure nor an invalid ciphertext can advance the floor.
+#[derive(Default)]
+struct Observations {
+    heads: [Option<Head>; MAX_MEMBERS],
+    report: QuorumReport,
+}
+
+impl Observations {
+    fn observe(&mut self, i: usize, next: Option<Head>) -> bool {
+        if let Some(old) = self.heads[i] {
+            if !next.is_some_and(|h| h == old || h.revision > old.revision) {
+                self.report.regressed |= 1 << i;
+                return false;
+            }
+        }
+        self.heads[i] = next;
+        true
+    }
+}
+
 /// One fixed ordered roster of 3f+1 independent witnesses, f = 1..=5.
 /// Only trusted clients possess credentials, construct proposals and have
 /// write access. All clients must pin the same roster and input binding.
@@ -124,6 +163,7 @@ pub struct QuorumHistory<'a> {
     keys: &'a [Credentials],
     context: Zeroizing<Vec<u8>>,
     pool: Pool,
+    observations: Observations,
     required: usize,
     // Successful accept writes only. These are candidate predecessors,
     // never votes. Each entry is consumed by the very next attempt.
@@ -164,6 +204,7 @@ impl<'a> QuorumHistory<'a> {
             keys,
             context,
             pool: Pool::new(keys, witnesses, timeout)?,
+            observations: Observations::default(),
             required: 2 * (n / 3) + 1,
             cache: None,
         })
@@ -191,6 +232,11 @@ impl<'a> QuorumHistory<'a> {
             cache.retain(|(member, _)| *member != i);
         }
         Ok(())
+    }
+
+    /// Diagnostic metadata only. Never authorize execution from a mask.
+    pub fn last_report(&self) -> QuorumReport {
+        self.observations.report
     }
 
     pub fn threshold(&self) -> usize {
@@ -221,27 +267,36 @@ impl<'a> QuorumHistory<'a> {
             .collect();
         replies.extend(self.pool.run(jobs)?);
         let decoded = client_batch(replies, |(i, reply)| {
-            match reply {
-                Reply::Loaded(None) => Ok(Some((i, Slot::default()))),
+            let slot = match reply {
+                Reply::Loaded(None) => Some(Slot::default()),
                 Reply::Loaded(Some(record)) => {
                     let head = record.head;
-                    // Reserve space for both writes. A single exhausted
-                    // member must not veto the other members' quorum.
+                    // Reserve space for both writes before accepting a vote.
                     if head.revision > i64::MAX as u64 - 2 {
-                        return Ok(None);
+                        None
+                    } else {
+                        self.keys[i]
+                            .open_bound(record, &self.binding(i, head.revision))
+                            .and_then(|data| Slot::decode(head, &data))
+                            .ok()
                     }
-                    let binding = self.binding(i, head.revision);
-                    Ok(self.keys[i]
-                        .open_bound(record, &binding)
-                        .and_then(|data| Slot::decode(head, &data))
-                        .ok()
-                        .map(|slot| (i, slot)))
                 }
-                Reply::Stored(_) => Err(Error::Integrity),
-            }
+                Reply::Stored(_) => return Err(Error::Integrity),
+            };
+            Ok((i, slot))
         })?;
-        let slots: Vec<_> = decoded.into_iter().flatten().collect();
-        if slots.len() < self.required {
+        let mut slots = Vec::with_capacity(decoded.len());
+        for (i, slot) in decoded {
+            let Some(slot) = slot else {
+                self.observations.report.invalid |= 1 << i;
+                continue;
+            };
+            if self.observations.observe(i, slot.head) {
+                self.observations.report.predecessors |= 1 << i;
+                slots.push((i, slot));
+            }
+        }
+        if (self.observations.report.predecessors.count_ones() as usize) < self.required {
             return Err(Error::NoQuorum);
         }
         Ok(slots)
@@ -261,18 +316,28 @@ impl<'a> QuorumHistory<'a> {
             let next = self.keys[*i].seal_bound(revision, &data, &self.binding(*i, revision))?;
             Ok((*i, Op::Write(s.head.replace(next.head), next)))
         })?;
-        let mut stored = [false; MAX_MEMBERS];
+        let mut stored = 0u16;
         let mut pending = Vec::new();
         for (i, reply) in self.pool.run(jobs)? {
             if let Reply::Stored(record) = reply {
-                stored[i] = true;
+                // The worker returns our exact outgoing record on success.
+                // Preserve evidence even if the phase never reaches quorum.
+                if !self.observations.observe(i, Some(record.head)) {
+                    continue;
+                }
+                stored |= 1 << i;
                 if proposal.is_some() && self.cache.is_some() {
                     pending.push((i, record));
                 }
             }
         }
-        slots.retain(|(i, _)| stored[*i]);
-        if slots.len() < self.required {
+        if proposal.is_some() {
+            self.observations.report.accepted = stored;
+        } else {
+            self.observations.report.prepared = stored;
+        }
+        slots.retain(|(i, _)| stored & (1 << *i) != 0);
+        if (stored.count_ones() as usize) < self.required {
             return Err(Error::NoQuorum);
         }
         // Keep ciphertexts only after a complete accept quorum. A failed
@@ -315,6 +380,7 @@ impl<'a> QuorumHistory<'a> {
         enrolling: bool,
         apply: impl FnOnce(Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>>,
     ) -> Result<u64> {
+        self.observations.report = QuorumReport::default();
         let mut slots = self.read(enrolling)?;
         let exists = slots.iter().any(|(_, s)| s.accepted.is_some());
         if enrolling && exists {

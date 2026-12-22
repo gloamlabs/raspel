@@ -26,6 +26,12 @@ impl<'a> PredicateHistory<'a> {
         )?))
     }
 
+    /// Last attempted quorum transition. Local argument validation does
+    /// not invoke a transition. Keep diagnostics inside the trusted host.
+    pub fn last_report(&self) -> super::QuorumReport {
+        self.0.last_report()
+    }
+
     /// Provision an empty table exactly once, before the first question.
     pub fn enroll(&mut self) -> Result<u64> {
         self.0.transition(true, |previous| {

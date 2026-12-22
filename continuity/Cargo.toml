@@ -35,3 +35,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.universal-hash]
 opt-level = 3
+
+# A disposable loopback fixture. Never part of the default witness binary.
+[features]
+fault-lab = []
+
+[[bin]]
+name = "raspel-fault-lab"
+path = "lab/fault.rs"
+required-features = ["fault-lab"]

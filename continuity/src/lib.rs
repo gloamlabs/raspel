@@ -10,7 +10,7 @@ mod quorum;
 mod sqlite;
 pub mod tls;
 mod wire;
-pub use quorum::{QuorumHistory, MAX_QUORUM_SNAPSHOT};
+pub use quorum::{QuorumHistory, QuorumReport, MAX_QUORUM_SNAPSHOT};
 pub use sqlite::Sqlite;
 pub use wire::{serve, Channel};
 

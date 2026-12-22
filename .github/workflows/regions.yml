@@ -2,8 +2,8 @@ name: Inter-runner witness test
 on:
   workflow_dispatch:
   push:
-    branches: [test/regions]
-    paths: [continuity/lab/regions.py, .github/workflows/regions.yml]
+    branches: [test/regions, test/byzantine]
+    paths: [continuity/lab/regions.py, continuity/lab/byzantine.py, continuity/lab/fault.rs, .github/workflows/regions.yml]
 permissions:
   contents: read
   actions: read
@@ -22,6 +22,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     env:
+      RASPEL_LAB: ${{ github.ref_name == 'test/byzantine' && 'byzantine' || 'outage' }}
       SLOT: ${{ matrix.slot }}
       RUSTUP_TOOLCHAIN: '1.97.1'
       CARGO_BUILD_JOBS: '3'
@@ -58,7 +59,9 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check websockets==15.0.1
-          cargo build --manifest-path continuity/Cargo.toml --release --locked --bins
+          flags=()
+          if [[ "$RASPEL_LAB" == byzantine ]]; then flags+=(--features fault-lab); fi
+          cargo build --manifest-path continuity/Cargo.toml --release --locked --bins "${flags[@]}"
       - name: Check public hostname propagation before sharing
         if: matrix.slot != 'client'
         run: |

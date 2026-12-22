@@ -749,3 +749,129 @@ mod wire_replay {
         }
     }
 }
+
+#[test]
+fn long_lived_client_rejects_missing_and_replayed_heads_even_after_reconnect() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = session(&keys, &nodes).with_encrypted_cache();
+    enroll(&mut h);
+    let old = nodes[0].record();
+    let a = certify(POLICY, A).unwrap();
+    let b = certify(POLICY, B).unwrap();
+    let _ = h.admit(&candidate(A, &a)).unwrap();
+    let current = nodes[0].record();
+    nodes[1].set(Fault::Offline);
+    for record in [None, Some(old)] {
+        nodes[0].0.lock().unwrap().record = record;
+        h.reconnect([0; 32], Box::new(nodes[0].clone())).unwrap();
+        // Force a fresh read of the offline peer as well.
+        h.reconnect([1; 32], Box::new(nodes[1].clone())).unwrap();
+        assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::NoQuorum));
+        assert_eq!(
+            h.last_report(),
+            QuorumReport {
+                regressed: 1,
+                predecessors: 0b1100,
+                ..Default::default()
+            }
+        );
+    }
+    // A legitimate return at the remembered head is usable again.
+    nodes[0].0.lock().unwrap().record = Some(current);
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    assert_eq!(h.last_report().regressed, 0);
+    assert_eq!(h.last_report().accepted, 0b1101);
+}
+
+#[test]
+fn same_revision_other_authenticated_nonce_does_not_count() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = session(&keys, &nodes);
+    enroll(&mut h);
+    let initial = nodes[0].record();
+    let a = certify(POLICY, A).unwrap();
+    let _ = h.admit(&candidate(A, &a)).unwrap();
+    let head = nodes[0].record().head;
+    // A faulty slot replays enrollment to a new proposer. The other three
+    // keep the accepted prefix, but the faulty slot gets a second valid
+    // ciphertext at the original physical revision with a different nonce.
+    nodes[0].0.lock().unwrap().record = Some(initial);
+    let _ = session(&keys, &nodes).admit(&candidate(A, &a)).unwrap();
+    let other = nodes[0].record().head;
+    assert_eq!(head.revision, other.revision);
+    assert_ne!(head.nonce, other.nonce);
+    let _ = h.admit(&candidate(A, &a)).unwrap();
+    assert_eq!(
+        h.last_report(),
+        QuorumReport {
+            regressed: 1,
+            predecessors: 14,
+            prepared: 14,
+            accepted: 14,
+            invalid: 0
+        }
+    );
+}
+
+#[test]
+fn incomplete_attempt_keeps_acknowledged_heads_without_granting_authority() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = session(&keys, &nodes);
+    enroll(&mut h);
+    let old = nodes[0].record();
+    let a = certify(POLICY, A).unwrap();
+    nodes[2].set(Fault::LoseAck(4));
+    nodes[3].set(Fault::Offline);
+    assert_eq!(h.admit(&candidate(A, &a)).err(), Some(Error::NoQuorum));
+    assert_eq!(
+        h.last_report(),
+        QuorumReport {
+            predecessors: 7,
+            prepared: 7,
+            accepted: 3,
+            ..Default::default()
+        }
+    );
+    nodes[0].0.lock().unwrap().record = Some(old);
+    nodes[2].set(Fault::None);
+    nodes[3].set(Fault::None);
+    let b = certify(POLICY, B).unwrap();
+    assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+    assert_eq!(h.last_report().regressed, 1);
+    assert_eq!(h.last_report().accepted, 14);
+}
+
+#[test]
+fn forged_revision_never_advances_a_floor_and_diagnostics_reset() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = PredicateHistory::new(&keys, endpoints(&nodes), TIME).unwrap();
+    h.enroll().unwrap();
+    let original = nodes[3].record();
+    nodes[3]
+        .0
+        .lock()
+        .unwrap()
+        .record
+        .as_mut()
+        .unwrap()
+        .head
+        .revision += 100;
+    h.admit(&[[1; 32]], [2; 32]).unwrap();
+    assert_eq!(h.last_report().invalid, 8);
+    assert_eq!(h.last_report().accepted, 7);
+    nodes[3].0.lock().unwrap().record = Some(original);
+    assert_eq!(h.admit(&[[1; 32]], [3; 32]), Err(Error::Denied));
+    assert_eq!(
+        h.last_report(),
+        QuorumReport {
+            predecessors: 15,
+            prepared: 15,
+            accepted: 15,
+            ..Default::default()
+        }
+    );
+}

@@ -19,7 +19,17 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-STEPS = ("stop", "start", "stop", "start")
+FAULTS = os.environ.get("RASPEL_LAB") == "byzantine"
+
+
+def steps(slot):
+    if FAULTS:
+        import byzantine
+
+        return byzantine.steps(slot)
+    return ("stop", "start", "stop", "start")
+
+
 NODES = range(4)
 
 
@@ -38,7 +48,7 @@ def prepare(root, slot, endpoint=None):
         for name in ("ca.der", "cert.der"):
             shutil.copy(folder / name, dest / name)
         if slot == "client":
-            keys = [secrets.token_hex(32) for _ in range(len(STEPS) + 1)]
+            keys = [secrets.token_hex(32) for _ in range(len(steps(i)) + 1)]
             (client / "controls").write_text(json.dumps(keys))
             (dest / "digests").write_text(json.dumps([digest(k) for k in keys]))
         else:
@@ -124,11 +134,15 @@ async def witness(root, i, public, port, ready=None):
                     await ws.send("exit")
                     done.set()
                     return
-                if index >= len(STEPS) or value != pins[index]:
+                if index >= len(steps(i)) or value != pins[index]:
                     return
-                action = STEPS[index]
+                action = steps(i)[index]
                 index += 1
-                if action == "stop":
+                if FAULTS:
+                    import byzantine
+
+                    byzantine.switch(node, action)
+                elif action == "stop":
                     node.stop()
                 else:
                     node.start()
@@ -154,7 +168,7 @@ async def witness(root, i, public, port, ready=None):
         ):
             if ready:
                 ready.set()
-            await asyncio.wait_for(done.wait(), 420)
+            await asyncio.wait_for(done.wait(), 660 if FAULTS else 420)
     finally:
         node.stop()
         print(f"witness {i} stopped", flush=True)
@@ -201,7 +215,7 @@ class Remote:
             writer.close()
 
     async def control(self, action):
-        if action != "exit" and action != STEPS[self.step]:
+        if action != "exit" and action != steps(self.i)[self.step]:
             raise ValueError("Unexpected control")
         key = self.keys[-1 if action == "exit" else self.step]
         async with socket(self.url + "/control") as ws:
@@ -273,6 +287,11 @@ async def client(root, publics, local=False):
             raise RuntimeError(f"Witness {n.i} unreachable")
 
         await asyncio.gather(*(ready(n) for n in nodes))
+        if FAULTS:
+            import byzantine
+
+            await byzantine.run(root, nodes)
+            return
         await asyncio.to_thread(
             subprocess.run,
             [LOCAL / "raspel-bridge", "--enroll"],
