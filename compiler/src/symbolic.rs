@@ -23,6 +23,9 @@ use std::{
 use tuple::Tuple;
 pub(crate) use width::Values;
 
+// Use one Z3 engine throughout a Text batch. Alternating between engines
+// can time out on small combinations of equality, guards and string inputs.
+const TEXT_OPTIONS: &str = "(set-option :combined_solver.ignore_solver1 true)\n";
 const MAX_COPIES: usize = 17;
 const INCONCLUSIVE: &str = "INCONCLUSIVE: solver returned unknown or timed out";
 
@@ -108,6 +111,17 @@ fn solve(script: &str) -> Result<String> {
         .map_err(|_| "solver input thread failed")?
         .map_err(|e| e.to_string())?;
     let answer = String::from_utf8_lossy(&output.stdout);
+    // A diagnostic replay can time out after the initial counterexample.
+    // Z3 then rejects get-value because there is no model to read.
+    if answer.lines().next() == Some("unknown")
+        && script
+            .lines()
+            .last()
+            .is_some_and(|l| l.starts_with("(get-value "))
+        && answer.contains("model is not available")
+    {
+        return Err(INCONCLUSIVE.into());
+    }
     if !output.status.success() || !output.stderr.is_empty() || answer.contains("(error ") {
         return Err(format!(
             "solver failure: {} {}",
@@ -302,17 +316,6 @@ impl Problem<'_> {
         live
     }
 
-    // Some Z3 versions time out on incremental String checks that the
-    // default tactic decides immediately in isolation. Run that tactic
-    // on the current assertion stack, preserving the domain and prefixes.
-    fn paired_check(&self) -> &'static str {
-        if self.closed_text() {
-            "(check-sat)"
-        } else {
-            "(check-sat-using default)"
-        }
-    }
-
     // A proof uses one fresh solver for the common domain and all of
     // its independent two-world checks. The tag travels with the exact
     // assertion that generated each answer, including for sparse scopes.
@@ -324,12 +327,15 @@ impl Problem<'_> {
         let mut live = vec![false; self.program.code.len()];
         let mut checks = String::new();
         let mut tags = Vec::new();
-        let check = self.paired_check();
         for (tag, pair) in cases {
             let condition = pair
                 .condition(self.program, values, &mut live)
                 .unwrap_or_else(|| "false".into());
-            writeln!(checks, "(push 1)\n(assert {condition})\n{check}\n(pop 1)").unwrap();
+            writeln!(
+                checks,
+                "(push 1)\n(assert {condition})\n(check-sat)\n(pop 1)"
+            )
+            .unwrap();
             tags.push(tag);
         }
         self.batch(tags, &checks, live)
@@ -346,6 +352,9 @@ impl Problem<'_> {
         self.include_domain_and_dependencies(&mut live);
         let copies = if tags.is_empty() { 1 } else { 2 };
         let mut smt = String::from("(set-option :timeout 5000)\n");
+        if !self.closed_text() {
+            smt.push_str(TEXT_OPTIONS);
+        }
         for w in 0..copies {
             let (defs, domain) = self.world(w, false, &live);
             smt.push_str(&defs);
@@ -402,8 +411,14 @@ impl Problem<'_> {
         if !self.verbose || names.is_empty() {
             return Ok(String::new());
         }
+        if !self.closed_text() {
+            smt.insert_str(0, TEXT_OPTIONS);
+        }
         writeln!(smt, "(get-value ({}))", names.join(" ")).unwrap();
         let response = solve(&smt)?;
+        if response == "unknown" {
+            return Err(INCONCLUSIVE.into());
+        }
         let values = response
             .strip_prefix("sat\n")
             .ok_or("could not extract a witness")?;
@@ -565,14 +580,13 @@ impl Problem<'_> {
             live[id] = true;
         }
         let mut checks = format!("(assert {})\n", equal(&s.known, 0, 1));
-        let check = self.paired_check();
         let mut start = 0;
         for gate in &gates {
             let prefix = equal(&s.trace[start..gate.prefix], 0, 1);
             let decision = equal(&s.trace[gate.prefix..=gate.prefix], 0, 1);
             writeln!(
                 checks,
-                "(assert {prefix})\n(push 1)\n(assert (not {decision}))\n{check}\n(pop 1)"
+                "(assert {prefix})\n(push 1)\n(assert (not {decision}))\n(check-sat)\n(pop 1)"
             )
             .unwrap();
             // The next prefix includes this tag as well as its masked answer.
@@ -614,14 +628,17 @@ impl Problem<'_> {
             equal(&s.known, 0, 1),
             equal(&s.allowed, 0, 1)
         );
-        let check = self.paired_check();
         for gate in &s.gates {
             let tag = s.trace[gate.prefix];
             if seen.insert(values.number(tag)) {
                 gates.push(gate);
                 live[tag] = true;
                 let same = equal(&[tag], 0, 1);
-                writeln!(checks, "(push 1)\n(assert (not {same}))\n{check}\n(pop 1)").unwrap();
+                writeln!(
+                    checks,
+                    "(push 1)\n(assert (not {same}))\n(check-sat)\n(pop 1)"
+                )
+                .unwrap();
             }
         }
         let first = if gates.is_empty() {

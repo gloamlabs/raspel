@@ -45,7 +45,9 @@ jobs:
           PYTHONPATH=tests python3 -m unittest -v \
             test_symbolic.Symbolic.test_paired_solver_requires_exactly_one_conclusive_answer_per_check \
             test_symbolic.Symbolic.test_mixed_batch_reports_only_the_proven_authority_failure \
+            test_symbolic.Symbolic.test_text_strategy_witness \
             test_symbolic.Symbolic.test_text_input_coalition_has_a_presence_witness
+          python3 -m unittest discover -s tests -p 'test_compiler.py' -v
           python3 -m unittest discover -s tests -p 'test_runtime.py' -v
           python3 -m unittest discover -s tests -p 'test_language.py' -v
           python3 -m unittest discover -s tests -p 'test_retain.py' -v
