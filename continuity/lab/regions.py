@@ -194,7 +194,7 @@ class Remote:
         self.step = 0
         self.url = (public / "endpoint").read_text().strip()
         if not local and not re.fullmatch(
-            r"wss://[a-z0-9-]+\.(?:lhr\.life|localhost\.run)", self.url
+            r"wss://[a-z0-9-]+\.lhr\.life", self.url
         ):
             raise ValueError("Invalid endpoint")
         wid = bytes.fromhex((public / "id").read_text())
