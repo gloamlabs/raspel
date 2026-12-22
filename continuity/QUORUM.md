@@ -98,6 +98,8 @@ Each client permits one outstanding RPC per member. A round waits for responses 
 
 On any error withhold execution. On `NoQuorum` retry admission with a new ballot after connectivity or contention improves. Reconnect failed transports using the identical roster. Never generate fresh credentials, lower the threshold or switch to another history mode. A partially completed first enrollment can leave a charge. Investigate missing history separately. There is no migration from single, paired or browser-only sessions in this release.
 
+The [wire replay test](tests/quorum.rs) substitutes the prepare acknowledgment's request ID, revision and nonce one at a time after the accept write completes. Each mismatch invalidates the stream and contributes no vote. After reconnection the stored charge still counts. These checks catch replayed or misdirected replies. A dishonest member can still echo the expected fields without writing anything, which is why the protocol requires an honest quorum intersection.
+
 ### Reconnect one member
 
 After a broken stream, the host can authenticate a new connection to the same pinned authority and attach it to the existing session.

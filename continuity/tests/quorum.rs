@@ -666,3 +666,86 @@ fn reconnect_keeps_membership_and_forces_a_fresh_read_for_one_member() {
     assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
     assert_eq!(h.threshold(), 3);
 }
+
+// Feed real RSPW requests into the server. After the accept is durable,
+// substitute one field from the previous successful prepare acknowledgment.
+mod wire_replay {
+    use super::*;
+    use std::io::{self, Cursor, Read, Write};
+
+    #[derive(Clone, Default)]
+    struct Response(Arc<Mutex<Cursor<Vec<u8>>>>);
+
+    impl Read for Response {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().read(bytes)
+        }
+    }
+
+    struct Replay {
+        node: Node,
+        input: Vec<u8>,
+        output: Response,
+        previous: Option<Vec<u8>>,
+        field: std::ops::Range<usize>,
+    }
+
+    impl Write for Replay {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.input.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            let mut reply = Vec::new();
+            serve(&mut self.node, &self.input[..], &mut reply).unwrap();
+            self.input.clear();
+            // Successful commit reply: magic, request ID, status, revision, nonce.
+            if reply.len() == 70 && reply[37] == 0 {
+                if let Some(prior) = &self.previous {
+                    let field = self.field.clone();
+                    assert_ne!(reply[field.clone()], prior[field.clone()]);
+                    reply[field.clone()].copy_from_slice(&prior[field]);
+                } else {
+                    self.previous = Some(reply.clone());
+                }
+            }
+            *self.output.0.lock().unwrap() = Cursor::new(reply);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn prepare_receipt_fields_cannot_complete_a_later_accept() {
+        let a = certify(POLICY, A).unwrap();
+        let b = certify(POLICY, B).unwrap();
+        // Keep the other two fields current so the test independently
+        // exercises request correlation, exact revision and exact nonce.
+        for field in [5..37, 38..46, 46..70] {
+            let keys = keys(4);
+            let nodes: [Node; 4] = Default::default();
+            let mut peers = endpoints(&nodes);
+            nodes[3].set(Fault::Offline);
+            let output = Response::default();
+            peers[0] = Box::new(Channel::new(
+                output.clone(),
+                Replay {
+                    node: nodes[0].clone(),
+                    input: Vec::new(),
+                    output,
+                    previous: None,
+                    field,
+                },
+            ));
+            let mut h = QuorumHistory::new(&keys, ID, peers, TIME).unwrap();
+            assert_eq!(h.start(&candidate(A, &a)).err(), Some(Error::NoQuorum));
+            assert_eq!(nodes[0].record().head.revision, 2);
+            // The malformed stream must stay poisoned, even after the
+            // other two voters have stored the pending disclosure.
+            assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::NoQuorum));
+            assert_eq!(nodes[0].0.lock().unwrap().loads, 1);
+            h.reconnect([0; 32], Box::new(nodes[0].clone())).unwrap();
+            assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::Denied));
+        }
+    }
+}
