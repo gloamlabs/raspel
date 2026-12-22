@@ -410,6 +410,15 @@ fn timed_out_accept_never_votes_on_retry_but_its_charge_survives() {
 
 #[test]
 fn later_prepare_fences_late_accepts_and_preserves_in_flight_quorums() {
+    check_in_flight(false);
+}
+
+#[test]
+fn fast_accepts_are_fenced_by_a_later_proposer() {
+    check_in_flight(true);
+}
+
+fn check_in_flight(fast: bool) {
     let keys = keys(4);
     let a = certify(POLICY, A).unwrap();
     let b = certify(POLICY, B).unwrap();
@@ -434,6 +443,9 @@ fn later_prepare_fences_late_accepts_and_preserves_in_flight_quorums() {
             })
             .collect();
         let mut early = QuorumHistory::new(&keys, ID, peers, TIME).unwrap();
+        if fast {
+            early = early.with_fast_quorums();
+        }
         thread::scope(|scope| {
             let t = scope.spawn(|| early.admit(&candidate(A, &a)).map(|x| x.revision()));
             for _ in 0..4 {
@@ -1042,4 +1054,61 @@ fn fast_cache_and_only_current_honest_witness_preserve_a_charge() {
     // Cached heads cannot replace conditional writes after another writer.
     assert_eq!(h.admit(&candidate(B, &b)).err(), Some(Error::NoQuorum));
     assert_eq!(h.last_report().accepted, 0);
+}
+
+#[test]
+fn fast_two_acks_cannot_authorize_either_verdict_and_lost_reply_does_not_refund() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    let mut h = PredicateHistory::new(&keys, endpoints(&nodes), TIME)
+        .unwrap()
+        .with_fast_quorums();
+    h.enroll().unwrap();
+    nodes[0].set(Fault::LoseAck(4));
+    nodes[3].set(Fault::Offline);
+    assert_eq!(h.admit(&[[1; 32]], [2; 32]), Err(Error::NoQuorum));
+    assert_eq!(h.last_report().accepted, 6);
+    nodes[0].set(Fault::LoseAck(6));
+    assert_eq!(h.admit(&[[1; 32]], [3; 32]), Err(Error::NoQuorum));
+    assert_eq!(h.last_report().accepted, 6);
+    nodes[0].set(Fault::None);
+    assert_eq!(h.admit(&[[1; 32]], [3; 32]), Err(Error::Denied));
+    assert_eq!(h.admit(&[[1; 32]], [2; 32]), Ok(5));
+}
+
+#[test]
+fn fast_returns_while_read_is_still_blocked_and_keeps_quorum_on_retry() {
+    let keys = keys(4);
+    let nodes: [Node; 4] = Default::default();
+    PredicateHistory::new(&keys, endpoints(&nodes), TIME)
+        .unwrap()
+        .enroll()
+        .unwrap();
+    let (release, wait) = mpsc::channel();
+    let mut peers = endpoints(&nodes);
+    peers[0] = Box::new(DelayedRead {
+        node: nodes[0].clone(),
+        wait,
+    });
+    let mut h = PredicateHistory::new(&keys, peers, TIME)
+        .unwrap()
+        .with_fast_quorums();
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let result = h.admit(&[[1; 32]], [2; 32]);
+            let report = h.last_report();
+            let second = h.admit(&[[1; 32]], [3; 32]);
+            let _ = tx.send((result, report, second, h.last_report()));
+        });
+        let (first, report, second, retry) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("waited for blocked read");
+        assert_eq!(first, Ok(2));
+        assert_eq!(second, Err(Error::Denied));
+        for r in [report, retry] {
+            assert_eq!((r.predecessors, r.prepared, r.accepted), (14, 14, 14));
+        }
+        release.send(()).unwrap();
+    });
 }

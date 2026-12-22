@@ -41,7 +41,7 @@ A **ballot** orders attempts across devices. It contains a 64-bit counter and a 
 
 1. **Read.** By default, contact the whole roster. With the optional encrypted cache, read only the missing positions. Authenticate each record before interpreting its contents. A missing slot is an empty participant only if this client has never observed a head at that position. Exclude [regressions](#when-a-witness-contradicts-itself). Malformed responses, failed requests and timeouts contribute no vote. Require at least q usable replies. Enrollment refuses an observed accepted history. Ordinary admission requires an existing accepted history.
 2. **Prepare.** Pick a ballot above every authenticated promise read. At each member, conditionally replace the exact observed head with a fresh encryption of that promise and the member's previous accepted ballot and checkpoint. Empty slots use create-only insertion. If the read was stale the compare-and-set fails. Require q successful writes. Only those members participate in the next phase.
-3. **Adopt and check.** Among successful promises select the greatest authenticated **accepted ballot**. A single such record can carry the only surviving evidence of a prior release in this quorum. Check the independently verified candidate against that checkpoint using [partition composition](../proof/COMPOSITION.md). On refusal retain the old partition. Explicit enrollment alone may start without an accepted value.
+3. **Adopt and check.** Among the promises used to form the proposal select the greatest authenticated **accepted ballot**. A single such record can carry the only surviving evidence of a prior release in this quorum. Check the independently verified candidate against that checkpoint using [partition composition](../proof/COMPOSITION.md). On refusal retain the old partition. Explicit enrollment alone may start without an accepted value.
 4. **Accept.** Encrypt the resulting checkpoint separately for each prepared member. Replace only the exact promise head, including its nonce. A concurrent higher promise invalidates that write. Require q acknowledgments for this attempt before returning a decision. Only an approved join returns the borrowed, verified Wasm bytes to the trusted host.
 
 No majority vote over decrypted values occurs. An accepted proposal with lost acknowledgments can be adopted even when the original requester received no approval. Recovery may therefore consume unused budget. Rechecking a candidate does not replay earlier programs. A returning member catches up through the same two conditional writes.
@@ -250,3 +250,10 @@ An absent acknowledgment after storage is an ambiguous result. A later
 client may have to honor the charge even if the earlier caller received
 nothing. A timeout never authorizes a release or justifies a smaller quorum.
 See the [fault experiment](lab/BYZANTINE.md) for the synthetic schedules.
+
+## Fast admission
+
+The [opt-in scheduler](lab/FAST.md) starts the next phase as soon as it
+has a validated quorum. Spare positions can still catch up. The first
+prepare quorum fixes one proposal for the entire ballot. Every approval
+and every policy denial requires a full accept quorum.

@@ -46,6 +46,14 @@ fn orbit_size(witnesses: &[u8]) -> usize {
 
 // Return (explored classes, represented labeled states) or None on a fork.
 fn explore<const H: usize>(prepare: u32, accept: u32, symmetric: bool) -> Option<(usize, usize)> {
+    search::<H, false>(prepare, accept, symmetric)
+}
+
+fn search<const H: usize, const LATE: bool>(
+    prepare: u32,
+    accept: u32,
+    symmetric: bool,
+) -> Option<(usize, usize)> {
     // Each arbitrary member can always vote in both phases. The two
     // arguments are the remaining required votes from correct witnesses.
     // H is bounded by the u8 masks. Three ternary digits fit in a byte.
@@ -75,11 +83,15 @@ fn explore<const H: usize>(prepare: u32, accept: u32, symmetric: bool) -> Option
                 let bit = 1 << w;
                 // A successful prepare reads the value that it preserves
                 // atomically. Failed CAS operations have no local effect.
-                if b.history == 0 && state[i..].iter().all(|a| a.prepared & bit == 0) {
+                // A spare may promise after the first quorum froze the proposal.
+                // In that case its predecessor cannot influence adoption again.
+                if (LATE || b.history == 0) && state[i..].iter().all(|a| a.prepared & bit == 0) {
                     let mut next = state;
                     next[i].prepared |= bit;
                     if let Some(parent) = state[..i].iter().rposition(|a| a.accepted & bit != 0) {
-                        next[i].observed = b.observed.max(parent + 1);
+                        if b.history == 0 {
+                            next[i].observed = b.observed.max(parent + 1);
+                        }
                     }
                     work.push(next);
                 }
@@ -144,4 +156,21 @@ fn two_arbitrary_voters_require_five_votes_in_each_phase() {
     println!("5 of 7, {classes} classes representing {labeled} labeled states");
     assert!(explore::<5>(2, 3, true).is_none());
     assert!(explore::<5>(3, 2, true).is_none());
+}
+
+#[test]
+fn fast_frozen_proposals_survive_late_promises_and_different_accept_sets() {
+    let (_, raw) = search::<3, true>(2, 2, false).expect("fork with a late promise");
+    let (classes, labeled) = search::<3, true>(2, 2, true).unwrap();
+    assert_eq!(raw, labeled);
+    assert_eq!((classes, labeled), (8_485, 45_420));
+    println!("3 of 4 with late promises, {classes} classes representing {labeled} labeled states");
+    assert!(search::<3, true>(1, 2, true).is_none());
+    assert!(search::<3, true>(2, 1, true).is_none());
+    let (classes, labeled) =
+        search::<5, true>(3, 3, true).expect("fork with two arbitrary members");
+    assert_eq!((classes, labeled), (352_577, 29_688_320));
+    println!("5 of 7 with late promises, {classes} classes representing {labeled} labeled states");
+    assert!(search::<5, true>(2, 3, true).is_none());
+    assert!(search::<5, true>(3, 2, true).is_none());
 }

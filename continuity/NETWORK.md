@@ -86,6 +86,9 @@ lengths and can interrupt traffic. Earlier HTTP relays could also see
 control traffic. This fixture uses only synthetic histories and disposable
 identities.
 
+For the [fast quorum comparison](lab/FAST.md) use `lab/check_fast.py`.
+The commands below apply to the outage suite.
+
 The outage suite checks the original predicate and a changed predicate, stops each witness
 in turn, then stops the first two simultaneously. It checks the policy again
 during staggered recovery. Witness restarts reopen that job's SQLite file.

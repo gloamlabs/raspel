@@ -83,8 +83,7 @@ domains. The quorum rule, encryption and RPC deadlines are unchanged.
 The final two commands restore the default binaries. A compact run cannot
 validate full-size throughput, latency or availability.
 
-The [runner workflow](../../.github/workflows/regions.yml) selects the
-fault suite on `test/byzantine`. Use the [network lab instructions](../NETWORK.md)
+The [original runner workflow](https://github.com/gloamlabs/raspel/blob/a1e778f/.github/workflows/regions.yml) selected this suite on `test/byzantine`. The branch now runs the [paired scheduler benchmark](FAST.md). Use the [network lab instructions](../NETWORK.md)
 for the trust boundary and placement limitations. Public relay metadata
 and synthetic certificate pins are temporary. Private keys stay on their
 respective machines. The relay sees connection metadata and can interrupt a test.
