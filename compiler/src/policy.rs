@@ -1,19 +1,21 @@
 //! Trusted policy expressions may depend only on declared input registers.
 use super::{parser, require, Block, Program, Result, Ty};
 
+#[derive(Clone)]
 pub struct Gate {
     pub line: usize,
     pub prefix: usize, // Columns visible before this slot, excluding its own tag.
     pub request: bool,
 }
 
+#[derive(Clone)]
 pub struct Minimum {
     pub target: usize,
     pub count: u32,
     pub line: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Scope {
     pub name: String,
     pub members: Vec<usize>,
@@ -49,7 +51,7 @@ impl Scope {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Policy {
     pub inputs: Vec<usize>,
     pub assumptions: Vec<usize>,

@@ -127,12 +127,7 @@ mod tests {
                 assumptions: ids(domain),
                 ..Policy::default()
             };
-            let problem = Problem {
-                program: &program,
-                policy: &policy,
-                math_int: false,
-                verbose: false,
-            };
+            let problem = Problem::local(&program, &policy, false, false);
             for base in 0..64 {
                 for trace in 0..64 {
                     let mut scope = Scope::default();

@@ -11,6 +11,7 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 | Emit a C-callable object or inspect LLVM IR | `raspelc object`, `raspelc llvm` | Bool and Int slots | Rust and Z3, plus Clang for objects |
 | [Compile a public on-chain check](../docs/chain-targets.md) | `raspelc sbpf`, `raspelc evm` | Public Bool and Int fields, one Bool decision | Built compiler and Z3 |
 | [Write a public state transition](../examples/finance/README.md) | `raspelc state eval`, `state build`, `state evm` | Checked U64 inputs and one typed account | Built compiler |
+| [Embed the checker](../examples/embedding/README.md) | `raspel::api::Checker` | One program or an in-memory history over fixed symbolic inputs | Rust and a trusted SMT solver |
 | Check programs across runs | `raspelc session` | Saved policy and retained programs | Rust 1.89+ and Z3 |
 | Enforce releases locally | `raspelc runtime` | Fixed or changing inputs and recipient mailboxes | Unix, Rust 1.89+ and Z3 for new proofs |
 | Inspect typed registers | `raspelc PROGRAM.ras` | Source only | Rust toolchain |
@@ -408,7 +409,7 @@ Only the final line creates an observation. The function is type-checked once, t
 
 ## Finite implementation
 
-1. [Rust front end](src/main.rs) lexes, resolves names, checks types and lowers to immutable registers. Function bodies are type-checked even when unused. Calls inline their register graphs using a fresh argument mapping.
+1. [Rust front end](src/lib.rs) lexes, resolves names, checks types and lowers to immutable registers. Function bodies are type-checked even when unused. Calls inline their register graphs using a fresh argument mapping.
 2. [Driver](../raspelc.py) evaluates each register over feasible rows and produces one column per release. The finite driver calls the Rust executable in register-output mode.
 3. [Policy engine](../raspel.py) checks each prefix for individuals and declared groups. [Weighted analysis](../risk.py) uses exact fractions for lift limits.
 4. The driver lowers the same registers to Rust expressions and uses `rustc` to produce the host executable. Every finite output is compared before installation. No executable is generated on policy denial.

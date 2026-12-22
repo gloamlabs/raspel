@@ -25,17 +25,17 @@ impl Problem<'_> {
             None if self.program.code[target].ty == Ty::Bool && required > 2 => false,
             None => !self.cover_exists(&view, target, required)?,
         };
-        if self.verbose {
+        if let Some(emit) = self.output {
             let verdict = if allowed { "PASS" } else { "DENY" };
             let detail = match exact {
                 Some(n) => format!("minimum={n}"),
                 None if allowed => format!("minimum>={required}"),
                 None => format!("minimum<{required}"),
             };
-            println!(
+            emit(format!(
                 "{verdict} {} | retain {required} values | {detail} (policy line {})",
                 scope.name, rule.line
-            );
+            ));
         }
         Ok(allowed)
     }
@@ -237,12 +237,7 @@ mod tests {
                     let src = format!("input x: Int; reveal x >= {price} to a when x >= {guard};");
                     let (mut graph, mut policy) = policy::parse(&rules)?;
                     policy.link(&mut graph, parser(&src)?.program()?)?;
-                    let problem = Problem {
-                        program: &graph,
-                        policy: &policy,
-                        math_int: false,
-                        verbose: false,
-                    };
+                    let problem = Problem::local(&graph, &policy, false, false);
                     let scope = &policy.scopes[0];
                     let cols: Vec<_> = scope.known.iter().chain(&scope.trace).copied().collect();
                     let actual = problem.interval_min(&cols, scope.minimums[0].target)?;

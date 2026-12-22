@@ -84,13 +84,14 @@ fn cleanup(dir: &Path, init: bool) -> io::Result<()> {
 }
 
 pub fn create(dir: &Path) -> io::Result<File> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let created = {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    if let Err(e) = builder.create(dir) {
+        fs::DirBuilder::new().mode(0o700).create(dir)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(dir);
+    if let Err(e) = created {
         if e.kind() != io::ErrorKind::AlreadyExists || !can_resume(dir)? {
             return Err(e);
         }
@@ -131,6 +132,8 @@ pub fn replace(
     let result = (|| {
         write(&mut file)?;
         file.sync_all()?;
+        #[cfg_attr(target_os = "unknown", allow(clippy::drop_non_drop))]
+        // No file handles on bare Wasm.
         drop(file);
         fs::rename(&tmp, dir.join(name))?;
         #[cfg(unix)]

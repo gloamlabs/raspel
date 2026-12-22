@@ -533,6 +533,8 @@ fn submit(
         // A slow solver must not block a prepared commit or a mailbox read.
         // On return we must compare the exact proof context under the lock.
         drop(state);
+        #[cfg_attr(target_os = "unknown", allow(clippy::drop_non_drop))]
+        // No file handles on bare Wasm.
         drop(lock);
         backend.preflight(bound.graph())?;
         drop(bound);
@@ -790,6 +792,8 @@ pub fn driver(args: &[String]) -> Result<bool> {
             fs::File::open(dir)
                 .and_then(|f| f.sync_all())
                 .map_err(|e| e.to_string())?;
+            #[cfg_attr(target_os = "unknown", allow(clippy::drop_non_drop))]
+            // No file handles on bare Wasm.
             drop(lock);
             io::stdout()
                 .lock()

@@ -4,12 +4,7 @@ use super::{Answer, Pair, Problem, Values};
 use crate::{policy::Policy, Program, Result};
 
 fn admitted<'a>(program: &'a Program, policy: &'a Policy) -> Problem<'a> {
-    Problem {
-        program,
-        policy,
-        math_int: false,
-        verbose: false,
-    }
+    Problem::local(program, policy, false, false)
 }
 
 // A silent total transition changes neither old views nor their old target

@@ -32,7 +32,7 @@ const INCONCLUSIVE: &str = "INCONCLUSIVE: solver returned unknown or timed out";
 // Runtime admission never prints solver models to the output channel.
 macro_rules! report {
     ($problem:expr, $($arg:tt)*) => {
-        if $problem.verbose { println!($($arg)*); }
+        if let Some(emit) = $problem.output { emit(format!($($arg)*)); }
     };
 }
 
@@ -92,7 +92,7 @@ fn separation(baseline: &[usize], given: &[usize], observed: &[usize]) -> String
 }
 
 // With no persisted child, a failed or inconclusive solver can never approve a build.
-fn solve(script: &str) -> Result<String> {
+pub(crate) fn solve(script: &str) -> Result<String> {
     let exe = env::var_os("RASPEL_Z3").unwrap_or_else(|| "z3".into());
     let mut child = Command::new(exe)
         .args(["-in", "-smt2"])
@@ -231,7 +231,37 @@ struct Problem<'a> {
     program: &'a Program,
     policy: &'a Policy,
     math_int: bool,
-    verbose: bool,
+    solver: &'a crate::api::Solver<'a>,
+    output: Option<&'a dyn Fn(String)>,
+}
+
+fn print_line(line: String) {
+    println!("{line}");
+}
+
+impl<'a> Problem<'a> {
+    fn local(program: &'a Program, policy: &'a Policy, math_int: bool, verbose: bool) -> Self {
+        Self {
+            program,
+            policy,
+            math_int,
+            solver: &solve,
+            output: if verbose { Some(&print_line) } else { None },
+        }
+    }
+
+    fn ask(&self, script: &str) -> Result<String> {
+        let response = (self.solver)(script)?;
+        let reply = response.trim();
+        if reply.is_empty() || reply.contains("(error ") {
+            return Err("invalid response from solver".into());
+        }
+        if response.len() == reply.len() {
+            Ok(response)
+        } else {
+            Ok(reply.to_owned())
+        }
+    }
 }
 
 impl Problem<'_> {
@@ -364,7 +394,7 @@ impl Problem<'_> {
         // exactly when one legal input exists.
         smt.push_str("(check-sat)\n");
         smt.push_str(checks);
-        let response = solve(&smt)?;
+        let response = self.ask(&smt)?;
         let mut answers = response.lines();
         if answers.clone().count() != tags.len() + 1 {
             return Err("incomplete or extra solver answers".into());
@@ -408,14 +438,14 @@ impl Problem<'_> {
     }
 
     fn witness(&self, mut smt: String, names: Vec<String>) -> Result<String> {
-        if !self.verbose || names.is_empty() {
+        if self.output.is_none() || names.is_empty() {
             return Ok(String::new());
         }
         if !self.closed_text() {
             smt.insert_str(0, TEXT_OPTIONS);
         }
         writeln!(smt, "(get-value ({}))", names.join(" ")).unwrap();
-        let response = solve(&smt)?;
+        let response = self.ask(&smt)?;
         if response == "unknown" {
             return Err(INCONCLUSIVE.into());
         }
@@ -433,7 +463,7 @@ impl Problem<'_> {
         live: &[bool],
     ) -> Result<Option<String>> {
         let (smt, names) = self.query_script(copies, conditions, live);
-        match solve(&smt)?.as_str() {
+        match self.ask(&smt)?.as_str() {
             "unsat" => Ok(None),
             "sat" if witness => self.witness(smt, names).map(Some),
             "sat" => Ok(Some(String::new())),
@@ -594,7 +624,7 @@ impl Problem<'_> {
         }
         let answers = self.batch(gates, &checks, live)?;
         if let Some(gate) = first_sat(&answers) {
-            if self.verbose {
+            if self.output.is_some() {
                 let mut prior = s.known.clone();
                 prior.extend_from_slice(&s.trace[..gate.prefix]);
                 let decision = &s.trace[gate.prefix..=gate.prefix];
@@ -677,7 +707,7 @@ impl Problem<'_> {
             return Ok(false);
         }
         if unauthorized {
-            if self.verbose {
+            if self.output.is_some() {
                 self.authority_witness(s, values)?;
             }
             return Ok(false);
@@ -794,18 +824,8 @@ pub(crate) fn total_transition(
     base: (&Program, &Policy),
     pair: (&Program, &Policy),
 ) -> Result<bool> {
-    let initial = Problem {
-        program: base.0,
-        policy: base.1,
-        math_int: false,
-        verbose: false,
-    };
-    let step = Problem {
-        program: pair.0,
-        policy: pair.1,
-        math_int: false,
-        verbose: false,
-    };
+    let initial = Problem::local(base.0, base.1, false, false);
+    let step = Problem::local(pair.0, pair.1, false, false);
     let (vars, mut legal) = step.world(1, true, &step.dependencies(std::iter::empty()));
     legal.push(equal(&base.1.inputs, 0, 1));
     let dead_end = format!("(forall ({vars}) (not {}))", and(legal));
@@ -820,11 +840,28 @@ pub(crate) fn total_transition(
 }
 
 pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool) -> Result<bool> {
-    let problem = Problem {
-        verbose,
+    verify_using(
         program,
         policy,
         math_int,
+        &solve,
+        if verbose { Some(&print_line) } else { None },
+    )
+}
+
+pub(crate) fn verify_using(
+    program: &Program,
+    policy: &Policy,
+    math_int: bool,
+    solver: &crate::api::Solver<'_>,
+    output: Option<&dyn Fn(String)>,
+) -> Result<bool> {
+    let problem = Problem {
+        program,
+        policy,
+        math_int,
+        solver,
+        output,
     };
     let checks = policy
         .scopes
@@ -844,7 +881,7 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
     let answers = problem.pairs(&values, checks)?;
     if answers.iter().any(|(_, a)| *a == Answer::Unknown) {
         let scope = first_sat(&answers).ok_or(INCONCLUSIVE)?;
-        if verbose {
+        if output.is_some() {
             problem.authority_witness(scope, &values)?;
         }
         return Ok(false);
@@ -941,12 +978,7 @@ pub fn refines_history(
     measure: bool,
     verbose: bool,
 ) -> Result<bool> {
-    let problem = Problem {
-        verbose,
-        program,
-        policy,
-        math_int,
-    };
+    let problem = Problem::local(program, policy, math_int, verbose);
     if prior.len() != policy.scopes.len() {
         return Err("scope history length mismatch".into());
     }
@@ -1026,12 +1058,7 @@ pub(crate) fn known_by_all(
     }
     // One counterexample in any scope suffices. Only UNSAT can certify
     // the optional path. The ordinary admission check has already run.
-    let problem = Problem {
-        program,
-        policy,
-        math_int: false,
-        verbose: false,
-    };
+    let problem = Problem::local(program, policy, false, false);
     problem.include_domain_and_dependencies(&mut live);
     let mut query = String::from(REWRITE_OPTIONS);
     for w in 0..2 {
@@ -1047,12 +1074,7 @@ pub(crate) fn known_by_all(
 }
 
 fn rewrite_domain(program: &Program, policy: &Policy, proposals: &[Rewrite]) -> String {
-    let problem = Problem {
-        program,
-        policy,
-        math_int: false,
-        verbose: false,
-    };
+    let problem = Problem::local(program, policy, false, false);
     // A candidate can be a policy-only expression. The old output slice
     // alone does not necessarily include its definition or the guard.
     let mut live = vec![false; program.code.len()];

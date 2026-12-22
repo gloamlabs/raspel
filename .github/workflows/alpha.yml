@@ -58,6 +58,14 @@ jobs:
           RASPELC=compiler/target/release/raspelc python3 -m unittest discover -s tests -p 'test_chain.py' -v
           RASPELC=compiler/target/release/raspelc python3 -m unittest discover -s tests -p 'test_state.py' -v
           python3 -B examples/zcash/test_shielded.py -v
+      - name: Run the embedded checker with host Z3
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add wasm32-unknown-unknown --toolchain "$RUSTUP_TOOLCHAIN"
+          cargo run --manifest-path compiler/Cargo.toml --locked --offline --example embed
+          cargo clippy --manifest-path compiler/Cargo.toml --locked --offline --lib --example embed --target wasm32-unknown-unknown -- -D warnings
+          cargo build --manifest-path compiler/Cargo.toml --locked --offline --release --target wasm32-unknown-unknown --example embed
+          node examples/embedding/wasm.mjs
       - name: Check bounded temporal disclosure without a solver
         run: |
           ./examples/transitions/demo.sh
