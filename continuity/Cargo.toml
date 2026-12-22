@@ -15,8 +15,10 @@ chacha20poly1305 = { version = "=0.10.1", default-features = false, features = [
 getrandom = "0.2.17"
 zeroize = "1.9"
 rusqlite = { version = "0.37", features = ["bundled"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 
 [dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
 tempfile = "3"
 raspelc = { path = "../compiler" }
 

@@ -125,7 +125,16 @@ impl<R: Read, W: Write> Witness for Channel<R, W> {
 
 /// Process one authenticated connection. Never return a success to the
 /// client before the backend reports durable commit.
-pub fn serve(witness: &mut impl Witness, mut rx: impl Read, mut tx: impl Write) -> Result<()> {
+pub fn serve(witness: &mut impl Witness, rx: impl Read, tx: impl Write) -> Result<()> {
+    serve_requests(witness, rx, tx, false)
+}
+
+pub(super) fn serve_requests(
+    witness: &mut impl Witness,
+    mut rx: impl Read,
+    mut tx: impl Write,
+    single: bool,
+) -> Result<()> {
     loop {
         let mut prefix = [0];
         if rx.read(&mut prefix).map_err(|_| Error::Unavailable)? == 0 {
@@ -173,5 +182,8 @@ pub fn serve(witness: &mut impl Witness, mut rx: impl Read, mut tx: impl Write) 
             )?,
         }
         tx.flush().map_err(|_| Error::Unavailable)?;
+        if single {
+            return Ok(());
+        }
     }
 }

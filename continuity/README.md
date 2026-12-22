@@ -4,6 +4,8 @@ An observer remembers answers after a laptop restores a backup. The verifier mus
 
 **Choose the trust model before enrollment.** In single and paired mode at least one fixed, independently administered witness must durably retain every acknowledged update for the entire lifetime of the history. [Quorum mode](QUORUM.md) instead requires 2f + 1 votes from a fixed roster of 3f + 1, with at most f Byzantine witnesses. The trusted host must use the same provisioned credentials, witness set, scope and input binding on every device. This is a research preview. No witness is deployed by installing the library.
 
+For authenticated TCP connections, see [mutual TLS and endpoint provisioning](NETWORK.md).
+
 ## Run the experiment
 
 From the repository root with Rust and a C toolchain for bundled SQLite, run
