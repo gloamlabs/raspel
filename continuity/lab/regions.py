@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,34 @@ def prepare(root, slot, endpoint=None):
 def trust(folder, peer):
     shutil.copy(peer / "ca.der", folder / "ca.der")
     shutil.copy(peer / "cert.der", folder / "peer.der")
+
+
+def outer_tls(folder, server):
+    # Per-slot test CA and leaf. A byte relay cannot issue control commands.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.load_verify_locations(cadata=(folder / "ca.der").read_bytes())
+    pem = folder / "outer.pem"
+    pem.write_text(ssl.DER_cert_to_PEM_cert((folder / "cert.der").read_bytes()))
+    with tempfile.TemporaryDirectory(dir=folder) as private:
+        key = Path(private) / "key.pem"
+        subprocess.run(
+            [
+                "openssl",
+                "pkey",
+                "-inform",
+                "DER",
+                "-in",
+                folder / "key.der",
+                "-out",
+                key,
+            ],
+            check=True,
+            timeout=10,
+        )
+        ctx.load_cert_chain(pem, key)
+    return ctx
 
 
 def download(root, slot):
@@ -191,7 +220,13 @@ async def witness(root, i, public, port, ready=None):
     try:
         node.start()
         async with serve(
-            accept, "127.0.0.1", port, compression=None, max_size=65536, close_timeout=1
+            accept,
+            "127.0.0.1",
+            port,
+            ssl=outer_tls(server, True),
+            compression=None,
+            max_size=65536,
+            close_timeout=1,
         ):
             if ready:
                 ready.set()
@@ -201,9 +236,11 @@ async def witness(root, i, public, port, ready=None):
         print(f"witness {i} stopped", flush=True)
 
 
-def socket(url):
+def socket(url, context):
     return connect(
         url,
+        ssl=context,
+        server_hostname=NAME,
         open_timeout=12,
         close_timeout=1,
         compression=None,
@@ -217,11 +254,12 @@ class Remote:
         self.i = i
         folder = root / str(i)
         trust(folder, public)
+        self.context = outer_tls(folder, False)
         self.keys = json.loads((folder / "controls").read_text())
         self.step = 0
         self.url = (public / "endpoint").read_text().strip()
         if not local and not re.fullmatch(
-            r"wss://[a-z0-9-]+\.(?:app\.)?lhr\.life", self.url
+            r"wss://(?:[a-z0-9-]+[.])+pinggy-free[.]link:[0-9]{1,5}", self.url
         ):
             raise ValueError("Invalid endpoint")
         wid = bytes.fromhex((public / "id").read_text())
@@ -247,6 +285,11 @@ class Remote:
                     if state != "connected":
                         raise ConnectionError("Bad relay state")
                     self.rpcs += 1
+                    if self.rpcs <= 3:
+                        print(
+                            f"slot {self.i} opened enrollment RPC {self.rpcs}",
+                            flush=True,
+                        )
                     await asyncio.wait_for(relay(self.ws, reader, writer), 12)
                 except (OSError, WebSocketException, asyncio.TimeoutError) as exc:
                     print(
@@ -317,7 +360,7 @@ async def client(root, publics, local=False):
         async def ready(n):
             for attempt in range(75):
                 try:
-                    n.ws = await socket(n.url + "/lab")
+                    n.ws = await socket(n.url + "/lab", n.context)
                     if await asyncio.wait_for(n.ws.recv(), 8) == "ready":
                         print(f"Witness {n.i} reachable", flush=True)
                         return
@@ -422,7 +465,7 @@ async def local_test():
         for i in NODES:
             node = fresh()
             port = 18070 + i
-            prepare(node, str(i), f"ws://127.0.0.1:{port}")
+            prepare(node, str(i), f"wss://127.0.0.1:{port}")
             publics.append(node / "public" / str(i))
             ready = asyncio.Event()
             tasks.append(

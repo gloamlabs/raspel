@@ -50,14 +50,15 @@ jobs:
           ssh -T -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentityFile=none \
             -o ForwardAgent=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 \
             -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$RUNNER_TEMP/relay_hosts" \
-            -o ConnectTimeout=15 -R 80:127.0.0.1:18070 nokey@localhost.run >relay.log 2>&1 </dev/null &
+            -o ConnectTimeout=15 -p 443 -R 0:127.0.0.1:18070 tcp@free.pinggy.io >relay.log 2>&1 </dev/null &
           pid=$!
           echo "$pid" > relay.pid
           for attempt in {1..45}; do
             kill -0 "$pid" 2>/dev/null || break
-            host=$(sed -nE 's|.*tunneled with tls termination, (https://[a-z0-9-]+[.](app[.])?lhr[.]life).*|\1|p' relay.log | tail -1)
-            if [[ -n "$host" ]] && getent ahosts "${host#https://}" >/dev/null; then
-              echo "ENDPOINT=wss://${host#https://}" >> "$GITHUB_ENV"
+            host=$(grep -Eo 'tcp://[a-z0-9.-]+[.]pinggy-free[.]link:[0-9]+' relay.log | tail -1 || true)
+            addr=${host#tcp://}
+            if [[ -n "$host" ]] && getent ahosts "${addr%:*}" >/dev/null; then
+              echo "ENDPOINT=wss://$addr" >> "$GITHUB_ENV"
               exit 0
             fi
             sleep 2
