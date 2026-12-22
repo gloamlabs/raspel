@@ -105,6 +105,42 @@ operator behaved honestly.
 
 ## Four-region measurements
 
+### Default records
+
+The [full-size run](https://github.com/gloamlabs/raspel/actions/runs/51124352404/attempts/1)
+on 22 December 2026 at `a1e778f` used the default 1 MiB capacity and
+1,048,596-byte ciphertexts. The client was in Azure westus3 (Phoenix).
+GitHub assigned each witness a distinct worker ID and
+[Azure region](https://learn.microsoft.com/en-us/azure/reliability/regions-list).
+
+| Faulty position in its own rotation | Region | Location | Decisions matched | Replay excluded before prepare |
+| --- | --- | --- | --- | --- |
+| 0 | northcentralus | Illinois | 9/9 | Yes |
+| 1 | centralus | Iowa | 9/9 | Yes |
+| 2 | westus2 | Washington | 9/9 | Yes |
+| 3 | eastus | Virginia | 9/9 | Yes |
+
+The [36 observed decisions](byzantine-default.json) include 12 approvals,
+16 policy denials and 8 blocks. All four long-lived probes excluded the
+correct replaying position before writing. Independent fixture logs
+matched the 68 expected events. With only one current honest copy
+reachable, the fresh client denied the incompatible predicate in every
+rotation. A withheld prepare delayed an approved repeat to 6.43–6.97 s.
+A withheld accept with one other witness offline blocked the caller in
+6.29–6.84 s. After recovery the changed request was denied four times
+out of four and every exact repeat was allowed. Each range spans four
+trials and includes relay costs. These are controlled faults in services
+running in distinct regions under the same CI provider.
+
+All five jobs and their cleanup steps succeeded. The temporary artifacts
+were removed after verification.
+
+```sh
+gh run view 51124352404 --attempt 1 --log | python3 lab/check_faults.py --profile default
+```
+
+### Compact records
+
 On 22 December 2026 the [compact run](https://github.com/gloamlabs/raspel/actions/runs/51123332798/attempts/1)
 at `b626a8d` passed on four distinct witness workers. The client ran in
 [AWS us-east-1](https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html).

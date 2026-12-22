@@ -1,0 +1,289 @@
+{
+  "source": "https://github.com/gloamlabs/raspel/actions/runs/51124352404/attempts/1",
+  "commit": "a1e778f66695d772eb730f66eb0b662df20c230a",
+  "scope": "Synthetic predicates, one faulty position per independent history, controlled service stops and withheld responses.",
+  "ciphertext_bytes": 1048596,
+  "locations": {
+    "slot-0": [
+      "Azure",
+      "northcentralus"
+    ],
+    "slot-1": [
+      "Azure",
+      "centralus"
+    ],
+    "slot-2": [
+      "Azure",
+      "westus2"
+    ],
+    "slot-3": [
+      "Azure",
+      "eastus"
+    ],
+    "slot-client": [
+      "Azure",
+      "westus3"
+    ]
+  },
+  "events_verified": 68,
+  "regression_probes_verified": 4,
+  "decision_counts": {
+    "ALLOW": 12,
+    "DENY": 16,
+    "BLOCK": 8
+  },
+  "decisions": [
+    {
+      "case": "lying acknowledgment",
+      "faulty": 0,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1989.4
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 0,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2038.6
+    },
+    {
+      "case": "invalid record plus outage",
+      "faulty": 0,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 751.8
+    },
+    {
+      "case": "invalid record",
+      "faulty": 0,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2137.1
+    },
+    {
+      "case": "false absence",
+      "faulty": 0,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2108.9
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 0,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 6965.5
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 0,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 6839.3
+    },
+    {
+      "case": "changed after incomplete response",
+      "faulty": 0,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2164.2
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 0,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2205.8
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 1,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1954.1
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 1,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 1821.6
+    },
+    {
+      "case": "invalid record plus outage",
+      "faulty": 1,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 559.8
+    },
+    {
+      "case": "invalid record",
+      "faulty": 1,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2182.0
+    },
+    {
+      "case": "false absence",
+      "faulty": 1,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2130.7
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 1,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 6887.8
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 1,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 6285.0
+    },
+    {
+      "case": "changed after incomplete response",
+      "faulty": 1,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2174.0
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 1,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2286.1
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 2,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2093.6
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 2,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2208.2
+    },
+    {
+      "case": "invalid record plus outage",
+      "faulty": 2,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 690.3
+    },
+    {
+      "case": "invalid record",
+      "faulty": 2,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 1833.2
+    },
+    {
+      "case": "false absence",
+      "faulty": 2,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 1947.7
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 2,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 6427.1
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 2,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 6664.2
+    },
+    {
+      "case": "changed after incomplete response",
+      "faulty": 2,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 1994.1
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 2,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2042.0
+    },
+    {
+      "case": "lying acknowledgment",
+      "faulty": 3,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 1781.4
+    },
+    {
+      "case": "one current honest copy",
+      "faulty": 3,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2137.0
+    },
+    {
+      "case": "invalid record plus outage",
+      "faulty": 3,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 685.6
+    },
+    {
+      "case": "invalid record",
+      "faulty": 3,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2164.6
+    },
+    {
+      "case": "false absence",
+      "faulty": 3,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2137.5
+    },
+    {
+      "case": "withheld prepare",
+      "faulty": 3,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 6757.4
+    },
+    {
+      "case": "withheld accept plus outage",
+      "faulty": 3,
+      "verdict": "BLOCK",
+      "expected": "BLOCK",
+      "ms": 6836.5
+    },
+    {
+      "case": "changed after incomplete response",
+      "faulty": 3,
+      "verdict": "DENY",
+      "expected": "DENY",
+      "ms": 2293.8
+    },
+    {
+      "case": "repeat after recovery",
+      "faulty": 3,
+      "verdict": "ALLOW",
+      "expected": "ALLOW",
+      "ms": 2129.4
+    }
+  ]
+}
