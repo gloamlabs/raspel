@@ -169,6 +169,7 @@ Start with the [online guides](https://raspel.org/docs/) or run a [use case](doc
 | Guide | [Getting started](docs/alpha.md) | Build the Rust compiler, compile a program and check what two apps learn across runs. |
 | Guide | [Compiler guide](compiler/README.md) | Prove, build, check sessions and run the local runtime with raspelc. |
 | Guide | [Private arithmetic](docs/private-arithmetic.md) | Check which amounts two payroll reports reveal together, without a solver. |
+| Guide | [Rollback-resistant history](continuity/README.md) | Serialize certified releases across devices using one or two independent witnesses. |
 | Guide | [Composing certificates](proof/COMPOSITION.md) | Check cumulative disclosure without replaying prior programs. |
 | Guide | [Proof-carrying Wasm](proof/README.md) | Check a compiled module and its disclosure certificate with an independent Rust verifier. |
 | Guide | [Solver-free machine proofs](docs/local-machine.md) | Prove signed 64-bit arithmetic safe and check what a sequence of answers reveals. |

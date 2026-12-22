@@ -41,6 +41,13 @@ jobs:
           cargo clippy --manifest-path proof/Cargo.toml --locked --offline --all-targets -- -D warnings
           cargo fmt --manifest-path compiler/Cargo.toml --check
           cargo clippy --manifest-path compiler/Cargo.toml --locked --offline --all-targets -- -D warnings
+      - name: Check witnessed disclosure history
+        working-directory: continuity
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo clippy --locked --offline --all-targets -- -D warnings
+          cargo run --locked --offline --example fees
       - name: Test the compiler and local runtime
         run: |
           cargo test --manifest-path proof/Cargo.toml --locked --offline
