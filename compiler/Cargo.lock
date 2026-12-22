@@ -82,10 +82,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "raspel-proof"
+version = "0.1.0"
+
+[[package]]
 name = "raspelc"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "raspel-proof",
  "wasm-encoder",
  "wasmi",
  "wasmi_core",

@@ -16,6 +16,7 @@
 //! # Ok(())
 //! # }
 //! ```
+pub use crate::certificate::{certify, Certificate};
 use crate::{parser_mode, policy, symbolic, Program, Result};
 use std::cell::RefCell;
 

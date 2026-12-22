@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createServer } from "node:http"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -22,6 +23,9 @@ const a = read("../../examples/session/adult.ras").toString()
 const b = read("../../examples/session/over21.ras").toString()
 const assets = new Map([
   ["/", ["text/html", "<!doctype html><title>Raspel</title>"]],
+  ["/proof.js", ["text/javascript", read("../dist/proof.js")]],
+  ["/proof-worker.js", ["text/javascript", read("../dist/proof-worker.js")]],
+  ["/proof.wasm", ["application/wasm", read("../dist/proof.wasm")]],
   ["/index.js", ["text/javascript", read("../dist/index.js")]],
   ["/worker.js", ["text/javascript", read("../dist/worker.js")]],
   ["/abort.js", ["text/javascript", `
@@ -36,7 +40,9 @@ const assets = new Map([
   ["/raspel.wasm", ["application/wasm", read("../dist/raspel.wasm")]],
 ])
 test("standalone module has no network, storage or solver imports", () => {
-  assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(assets.get("/raspel.wasm")[1])), [])
+  for (const name of ["/raspel.wasm", "/proof.wasm"]) {
+    assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(assets.get(name)[1])), [])
+  }
 })
 
 async function machineChecker() {
@@ -105,6 +111,18 @@ test("masked disclosures agree with exhaustive finite observation classes", asyn
   }
 })
 
+function certifiedExample() {
+  const tmp = mkdtempSync(join(tmpdir(), "raspel-proof-"))
+  try {
+    const dir = join(tmp, "bundle")
+    execFileSync("cargo", ["run", "--locked", "--quiet", "--manifest-path", "../compiler/Cargo.toml",
+      "--", "certify", "../examples/fees/fees.rpl", "../examples/fees/first.ras", "-o", dir],
+      { cwd: new URL("../", import.meta.url), env: { ...process.env, RASPEL_Z3: join(tmp, "no-z3") } })
+    return ["program.wasm", "program.rproof"].map(file => [...readFileSync(join(dir, file))])
+  } finally { rmSync(tmp, { recursive: true, force: true }) }
+}
+const bundle = certifiedExample()
+
 for (const engine of [chromium, webkit]) {
   test(engine.name() + " local admission and recovery", async t => {
     const server = createServer((req, res) => {
@@ -137,6 +155,25 @@ for (const engine of [chromium, webkit]) {
     const fees = { id: "fees", policy: read("../../examples/fees/fees.rpl").toString() }
     const first = read("../../examples/fees/first.ras").toString()
     const second = read("../../examples/fees/second.ras").toString()
+    const checked = await left.evaluate(async ({ policy, first, second, bundle }) => {
+      const { verifiedModule } = await import("/proof.js")
+      const [wasm, proof] = bundle.map(bytes => new Uint8Array(bytes))
+      const pending = verifiedModule(policy, first, wasm, proof)
+      wasm.fill(0)
+      const module = await pending
+      const instance = await WebAssembly.instantiate(module)
+      const outputs = [-1n, 5099n, 5100n, 10001n].map(x => instance.exports.evaluate(x).map(Number))
+      const original = new Uint8Array(bundle[0])
+      const rejected = await Promise.all([
+        verifiedModule(policy, first, wasm, proof),
+        verifiedModule(policy, first, original, proof.slice(0, -1)),
+        verifiedModule(policy, second, original, proof),
+        verifiedModule(policy + " ", first, original, proof),
+      ].map(p => p.then(() => false, () => true)))
+      return { outputs, rejected }
+    }, { policy: fees.policy, first, second, bundle })
+    assert.deepEqual(checked.outputs, [[0,0,0], [1,1,0], [1,1,1], [0,0,0]])
+    assert.deepEqual(checked.rejected, [true,true,true,true])
     const words = "input x: Int; observer r budget 64; allow r x;"
     const query = expr => "input x: Int; reveal " + expr + " to r;"
     assert.equal(await call(left, "verifyMachine", words, query("x / 3")), ok)

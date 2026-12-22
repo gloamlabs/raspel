@@ -1,6 +1,8 @@
 //! A strict, solver-free machine proof. Split Cartesian products until
 //! membership, totality and all required observations are settled. Failure
 //! to complete the cover is an error, never a proof from sampled points.
+mod certificate;
+pub(crate) use certificate::generate;
 mod linear;
 mod range;
 mod views;

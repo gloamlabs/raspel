@@ -119,3 +119,23 @@ await sdk.verifyAffine(rules, both)  // false
 ```
 
 A rejected promise means the proof failed to complete. Block sharing on either an error or a false result. Hosts must serialize their own complete histories for this method. Use the bounded session API above for supported persistent threshold policies.
+
+## Verify a compiled module
+
+Use the standalone checker for [proof-carrying Wasm](../proof/README.md). Serve `proof.js`, `proof-worker.js` and `proof.wasm` from a trusted origin. The verifier worker loads only the independent proof checker. A project bundler can pass an explicit same-origin worker URL as the fifth argument.
+
+```ts
+import { verifiedModule } from "@raspel/browser/proof"
+
+async function loadQuote(
+  trustedPolicy: string, expectedSource: string,
+  wasm: Uint8Array, proof: Uint8Array,
+) {
+  const module = await verifiedModule(trustedPolicy, expectedSource, wasm, proof)
+  return WebAssembly.instantiate(module)
+}
+```
+
+The returned module was compiled from the exact byte snapshot that passed verification. A rejected promise blocks execution. Never retry by directly compiling the original bytes. Never obtain the trusted policy, source or verifier from the untrusted artifact.
+
+For the fee example `evaluate(5100n)` returns `[1n, 1n, 1n]` for validity, presence and answer. Keep the full tuple in the trusted host. Send only the authorized slot to its declared recipient. This call checks one complete program and does not charge IndexedDB. For separate releases over the same inputs, enforce the cumulative policy before each release with `admitMachine` or include the complete history in a joint proof.

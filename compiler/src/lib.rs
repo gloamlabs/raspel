@@ -2,6 +2,7 @@
 //! Pure non-recursive functions are checked at definition and inlined at calls.
 pub mod api;
 mod capability;
+mod certificate;
 mod eval;
 mod native;
 mod policy;
@@ -667,6 +668,7 @@ fn diagnostic(path: &str, source: &str, message: String) -> String {
 }
 
 const USAGE: &str = "usage: raspelc prove [--math-int | --no-solver] POLICY.rpl PROGRAM.ras
+       raspelc certify POLICY.rpl PROGRAM.ras -o NEW_DIR
        raspelc build [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT
        raspelc object [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.o
        raspelc llvm [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.ll
@@ -695,6 +697,9 @@ const USAGE: &str = "usage: raspelc prove [--math-int | --no-solver] POLICY.rpl 
 
 fn driver(args: &[String]) -> Result<bool> {
     if let [cmd, rest @ ..] = args {
+        if cmd == "certify" {
+            return certificate::driver(rest);
+        }
         if cmd == "state" {
             return native::state::driver(rest);
         }

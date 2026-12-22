@@ -37,10 +37,13 @@ jobs:
         run: ./scripts/alpha.sh
       - name: Check formatting and lints
         run: |
+          cargo fmt --manifest-path proof/Cargo.toml --check
+          cargo clippy --manifest-path proof/Cargo.toml --locked --offline --all-targets -- -D warnings
           cargo fmt --manifest-path compiler/Cargo.toml --check
           cargo clippy --manifest-path compiler/Cargo.toml --locked --offline --all-targets -- -D warnings
       - name: Test the compiler and local runtime
         run: |
+          cargo test --manifest-path proof/Cargo.toml --locked --offline
           cargo test --manifest-path compiler/Cargo.toml --locked --offline
           PYTHONPATH=tests python3 -m unittest -v \
             test_symbolic.Symbolic.test_paired_solver_requires_exactly_one_conclusive_answer_per_check \
@@ -94,6 +97,7 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target wasm32-unknown-unknown
           cargo clippy --manifest-path ../compiler/Cargo.toml --locked --example browser --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --manifest-path ../proof/Cargo.toml --locked --offline --example check --target wasm32-unknown-unknown -- -D warnings
           npm ci --ignore-scripts
           ./node_modules/.bin/playwright install --with-deps chromium webkit
           npm test

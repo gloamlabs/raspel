@@ -5,12 +5,17 @@
   "type": "module",
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./proof": { "types": "./dist/proof.d.ts", "import": "./dist/proof.js" },
+    "./proof-worker.js": "./dist/proof-worker.js",
+    "./proof.wasm": "./dist/proof.wasm",
     "./worker.js": "./dist/worker.js",
     "./raspel.wasm": "./dist/raspel.wasm"
   },
   "files": ["dist", "README.md"],
   "scripts": {
-    "build": "tsc && cargo build --locked --release --manifest-path ../compiler/Cargo.toml --target wasm32-unknown-unknown --example browser && node -e \"require('fs').copyFileSync('../compiler/target/wasm32-unknown-unknown/release/examples/browser.wasm','dist/raspel.wasm')\"",
+    "build": "tsc && npm run build:verifier && npm run build:compiler",
+    "build:verifier": "cargo build --locked --release --manifest-path ../proof/Cargo.toml --target wasm32-unknown-unknown --example check && node -e \"require('fs').copyFileSync('../proof/target/wasm32-unknown-unknown/release/examples/check.wasm','dist/proof.wasm')\"",
+    "build:compiler": "cargo build --locked --release --manifest-path ../compiler/Cargo.toml --target wasm32-unknown-unknown --example browser && node -e \"require('fs').copyFileSync('../compiler/target/wasm32-unknown-unknown/release/examples/browser.wasm','dist/raspel.wasm')\"",
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "devDependencies": {

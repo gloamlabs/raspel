@@ -6,6 +6,7 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 
 | Goal | Entry point | Input model | Requirements |
 | --- | --- | --- | --- |
+| [Produce proof-carrying Wasm](../proof/README.md) | `raspelc certify POLICY PROGRAM -o NEW_DIR` | Complete fixed-input program | Rust and the standalone proof checker |
 | [Prove signed arithmetic locally](../docs/local-machine.md) | `raspelc prove --no-solver` or `Checker::check_machine` | Fixed Bool and signed Int inputs | Rust or the browser SDK |
 | [Check private arithmetic](../docs/private-arithmetic.md) | `raspelc prove` or `prove --math-int` | Signed 64-bit execution or mathematical analysis | Z3 for default machine range proofs, Rust alone for supported mathematical fragments |
 | Prove a deterministic policy | `raspelc prove` | `.rpl` predicates | Rust toolchain and Z3 |
