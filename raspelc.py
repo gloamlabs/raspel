@@ -4,13 +4,12 @@ from dataclasses import dataclass
 import operator
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from typing import Optional
 
-from check import split
+from check import finite_value as convert, split
 from raspel import Model
 
 MANIFEST = Path(__file__).resolve().parent / "compiler/Cargo.toml"
@@ -38,14 +37,12 @@ def frontend(source):
     return build.stdout
 
 
-def convert(ty, value):
-    if ty == "Int" and re.fullmatch("-?[0-9]+", value) and -(2**63) <= int(value) < 2**63:
-        return int(value)
-    if ty == "Bool" and value in ("true", "false"):
-        return value == "true"
-    if ty == "Text":
-        return value
-    raise ValueError(f"invalid {ty} input {value!r}")
+def typed_model(source, ir):
+    # Bind before constructing baselines, including unused inputs that
+    # appear only in the policy's knowledge or minimum-support clauses.
+    rows = (line.split(" ", 3) for line in ir.splitlines())
+    types = {name: ty for _, ty, op, name in rows if op == "input"}
+    return Model(source, input_types=types)
 
 
 def literal(x):
@@ -82,6 +79,8 @@ def lower(ir, model):
                 values = tuple(convert(ty, x) for x in model.views[operands])
             except ValueError as e:
                 raise ValueError(f"line {where}: {e}") from e
+            if len(set(values)) != len(set(model.views[operands])):
+                raise ValueError(f"line {where}: inconsistent input partition for {operands}")
             expr = "[" + ",".join(map(literal, values)) + "][row]"
         elif op == "const":
             x = operands[1:-1] if ty == "Text" else convert(ty, operands)
@@ -166,8 +165,8 @@ def main():
     if (args.action == "build") != (args.output is not None):
         p.error("specify -o OUTPUT only and always for build")
     try:
-        model = Model(args.model.read_text(encoding="utf-8"))
         ir = frontend(args.source)
+        model = typed_model(args.model.read_text(encoding="utf-8"), ir)
         if args.dump_ir:
             print(ir, end="")
         effects, rust = lower(ir, model)

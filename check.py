@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from math import log2
 from pathlib import Path
+import re
 import sys
 
 
@@ -59,7 +60,36 @@ class Observer:
     reveal: list = field(default_factory=list)
 
 
-def declarations(source, *, weighted=False):
+def finite_value(ty, label):
+    """Decode one finite input with the same rules used by native lowering."""
+    if ty == "Text":
+        return label
+    if ty == "Bool" and label in ("true", "false"):
+        return label == "true"
+    if ty == "Int" and re.fullmatch(r"-?[0-9]+", label):
+        value = int(label)
+        if -(2**63) <= value < 2**63:
+            return value
+    raise ValueError(f"invalid {ty} input {label!r}")
+
+
+def view_labels(name, labels, ty):
+    if ty is not None:
+        # Keep labels printable for diagnostics and probability reports.
+        values = tuple(finite_value(ty, label) for label in labels)
+        return tuple(map(str, values)) if ty == "Int" else tuple(labels)
+    # A standalone table has no program to settle whether 01 is an ID
+    # or a number. Never silently change an existing session's partition.
+    seen = {}
+    for label in labels:
+        if re.fullmatch(r"-?[0-9]+", label):
+            key = int(label)
+            if seen.setdefault(key, label) != label:
+                raise ValueError(f"ambiguous labels in {name}, specify {name}:Int or {name}:Text")
+    return tuple(labels)
+
+
+def declarations(source, *, weighted=False, input_types=None):
     """Read a common finite domain, then return the policy lines."""
     worlds, views, policies = (), {}, []
     weights = None
@@ -77,9 +107,14 @@ def declarations(source, *, weighted=False):
               and len(args) == len(worlds)
               and all(v.isascii() and v.isdigit() and int(v) > 0 for v in args)):
             weights = tuple(map(int, args))
-        elif (op == "view" and worlds and len(args) == len(worlds)+1
-              and args[0] not in views):
-            views[args[0]] = tuple(args[1:])
+        elif op == "view" and worlds and len(args) == len(worlds)+1:
+            name, _, declared = args[0].partition(":")
+            if not name or name in views or (":" in args[0] and declared not in ("Int", "Bool", "Text")):
+                raise ValueError(f"line {line} invalid or duplicate view {args[0]}")
+            ty = (input_types or {}).get(name)
+            if declared and ty and declared != ty:
+                raise ValueError(f"line {line} view {name} is {declared}, program expects {ty}")
+            views[name] = view_labels(name, args[1:], ty or declared or None)
         elif op in ("observer", "coalition") and views:
             policies.append((line, words))
         else:

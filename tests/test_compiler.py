@@ -7,11 +7,38 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from raspel import Model
-from raspelc import check_effects, frontend, lower
+from check import check
+from raspel import Model, eliminated
+from raspelc import check_effects, frontend, lower, typed_model
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ROOT / "examples/programs"
+
+
+class TypedViews(unittest.TestCase):
+    table = "worlds a b\nview x 01 1\nview y 0 1\nobserver a budget 1\n"
+
+    def test_typed_standalone_views_and_ambiguous_input(self):
+        source = self.table + "knows x\nreveal y"
+        with self.assertRaisesRegex(ValueError, "ambiguous labels"):
+            check(source)
+        self.assertFalse(check(source.replace("x 01", "x:Int 01"))[0])
+        self.assertTrue(check(source.replace("x 01", "x:Text 01"))[0])
+
+    def test_permissions_and_retention_use_the_same_typed_values(self):
+        ir = "1 Int input x\n1 Int input y\n1 reveal 1 a"
+        for spelling in ("01 1", "-0 0", "-01 -1"):
+            table = self.table.replace("01 1", spelling)
+            model = typed_model(table + "allow x", ir)
+            self.assertFalse(check_effects(model, lower(ir, model)[0])[0])
+            with self.assertRaisesRegex(ValueError, "baseline"):
+                typed_model(table + "retain 2 values of x", ir)
+            typed_model(table + "retain 2 values of x", ir.replace("Int input x", "Text input x"))
+        with self.assertRaisesRegex(ValueError, "program expects Int"):
+            typed_model(self.table.replace("x 01", "x:Text 01"), ir)
+
+    def test_preserve_does_not_pool_equal_history_ids_across_baselines(self):
+        self.assertEqual(eliminated((0, 0, 1, 1), (0, 1, 0, 1), ("a", "b", "b", "a")), (0, "b"))
 
 
 @unittest.skipUnless(shutil.which("cargo") and shutil.which("rustc"), "Rust toolchain required")
@@ -28,6 +55,18 @@ class Compiler(unittest.TestCase):
              str(PROGRAMS / name), "-o", str(self.binary)],
             cwd=self.work, capture_output=True, text=True
         )
+
+    def test_typed_knowledge_blocks_spelling_leak_before_native_build(self):
+        table = self.work / "labels.rsp"
+        source = self.work / "labels.ras"
+        table.write_text(TypedViews.table + "knows x")
+        source.write_text("input x: Int; input y: Int; reveal y to a;")
+        result = self.build(source, table)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertFalse(self.binary.exists())
+        source.write_text("input x: Text; input y: Int; reveal y to a;")
+        result = self.build(source, table)
+        self.assertEqual(result.returncode, 0, result)
 
     def test_native_result_and_repeated_release(self):
         result = self.build("dispatch.ras")

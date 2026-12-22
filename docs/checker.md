@@ -142,7 +142,8 @@ This example assumes explicit results and a known link. It holds other observati
 
 ## Reading a program
 
-- `worlds` lists distinct possible inputs. Each `view` supplies one label per world in that order. Identical labels inside a view mean indistinguishable observations.
+- `worlds` lists distinct possible inputs. Each `view` supplies one label per world in that order. The finite compiler binds input types before checking knowledge, permissions or retention. For an `Int` input, `01` and `1` denote one value. For a `Text` input they denote two IDs.
+- Standalone tables can declare `view x:Int 01 1`, `view flag:Bool true false` or `view x:Text 01 1`. Use the bare name in rules such as `knows x`. The type must agree with any program input. Without a type, ambiguous decimal spellings in the same column stop the check. If a saved session has an ambiguous column, preserve its history and resolve the intended type before continuing. Never reset a disclosure budget to work around an error.
 - `observer NAME budget B` starts an independent check with a nonnegative integer limit in bits.
 - `knows` declares the initial view. `allow` declares the additional distinctions permitted. Both default to no distinctions. Place them before the first release.
 - `reveal` lists proposed observations in order. The checker tests each prefix and stops at the first denial for that observer. For this original format, supply the pooled observations explicitly. Comments begin with `#`.

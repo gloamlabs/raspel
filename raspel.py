@@ -26,8 +26,8 @@ class Scope:
     retain: list = field(default_factory=list)
 
 
-def parse_model(source):
-    worlds, views, lines, weights = declarations(source, weighted=True)
+def parse_model(source, *, input_types=None):
+    worlds, views, lines, weights = declarations(source, weighted=True, input_types=input_types)
     scopes = {}
     current = None
     for line, words in lines:
@@ -81,18 +81,19 @@ def pool(initial, views):
 def eliminated(base, history, target):
     """Find an initially possible target label eliminated in some history cell."""
     expected, remaining = {}, {}
-    for b, h, label in zip(base, history, target):
+    cells = join(base, history)
+    for b, h, label in zip(base, cells, target):
         expected.setdefault(b, set()).add(label)
         remaining.setdefault(h, set()).add(label)
-    for i, (b, h) in enumerate(zip(base, history)):
+    for i, (b, h) in enumerate(zip(base, cells)):
         if len(expected[b]) != len(remaining[h]):  # history refines base
             return i, min(expected[b] - remaining[h])
     return None
 
 
 class Model:
-    def __init__(self, source):
-        self.worlds, self.views, self.scopes, self.weights = parse_model(source)
+    def __init__(self, source, *, input_types=None):
+        self.worlds, self.views, self.scopes, self.weights = parse_model(source, input_types=input_types)
         self.initial = {
             s.name: pool((0,) * len(self.worlds), (self.views[v] for v in s.knows))
             for s in self.scopes.values() if not s.members
