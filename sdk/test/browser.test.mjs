@@ -28,7 +28,7 @@ const assets = new Map([
     const put = IDBObjectStore.prototype.put
     let writes = 0
     IDBObjectStore.prototype.put = function (...args) {
-      if (++writes === 2) throw new DOMException("simulated quota failure", "QuotaExceededError")
+      if (args[1] === "session/fault" || ++writes === 2) throw new DOMException("simulated quota failure", "QuotaExceededError")
       return put.apply(this, args)
     }
     import "./worker.js"
@@ -37,6 +37,72 @@ const assets = new Map([
 ])
 test("standalone module has no network, storage or solver imports", () => {
   assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(assets.get("/raspel.wasm")[1])), [])
+})
+
+async function machineChecker() {
+  const { instance } = await WebAssembly.instantiate(assets.get("/raspel.wasm")[1], {})
+  const core = instance.exports
+  return (rules, program) => {
+    const policy = Buffer.from(rules), source = Buffer.from(program)
+    const buf = Buffer.concat([policy, source])
+    const ptr = core.prepare(buf.length)
+    assert.ok(ptr > 0)
+    new Uint8Array(core.memory.buffer).set(buf, ptr)
+    const n = core.step(4, policy.length, 0, source.length)
+    assert.ok(n >= 0, rules + program)
+    if (!n) return false
+    assert.equal(Buffer.from(core.memory.buffer, core.result(), n).toString(), "machine")
+    return true
+  }
+}
+
+test("compiled machine checker agrees with BigInt near both signed limits", async () => {
+  const check = await machineChecker()
+  const lo = -(1n << 63n), hi = (1n << 63n) - 1n
+  const fits = n => n >= lo && n <= hi
+  const inputs = "input x: Int; input y: Int; input flag: Bool;"
+  const points = [lo, lo + 1n, -7n, -1n, 0n, 1n, 7n, hi - 1n, hi]
+  for (const x of points) for (const y of points) for (const k of [-3n, -1n, 0n, 2n, hi]) {
+    const delta = x - y, product = delta * k
+    // BigInt truncates toward zero. Raspel rounds down.
+    const floor = product / 3n - (product % 3n < 0n ? 1n : 0n)
+    const sum = floor + y
+    const safe = [delta, product, sum].every(fits)
+    // Check the exact result as a zero-disclosure constant on this domain.
+    const policy = inputs + ` assume x==${x} && y==${y}; observer a budget 0;`
+    const source = inputs + ` reveal ((x-y)*${k}/3 + y == ${safe ? sum : 0n}) || flag to a;`
+    assert.equal(check(policy, source), safe, policy + source)
+  }
+})
+
+test("masked disclosures agree with exhaustive finite observation classes", async () => {
+  const check = await machineChecker()
+  const inputs = "input x: Int; input b: Bool;"
+  const worlds = [-2, -1, 0, 1, 2].flatMap(x => [false, true].map(b => ({ x, b })))
+  const facts = [
+    ["true", () => true], ["b", w => w.b], ["x>=0", w => w.x >= 0], ["x", w => w.x],
+  ]
+  const distinct = (rows, key) => new Set(rows.map(key)).size
+  for (const [prior, known] of facts) for (const [grant, allowed] of facts) {
+    for (const [guard, enabled] of facts.slice(0, 3)) {
+      // Absence is a different observation from a present zero.
+      const trace = w => enabled(w) ? Math.floor(w.x / 2) : null
+      const program = inputs + ` reveal x/2 to r when ${guard};`
+      for (const bits of [0, 1, 2]) for (const rule of ["", "retain r 2 values of x;", "preserve r b;"]) {
+        const policy = inputs + ` assume x>=-2 && x<=2; observer r budget ${bits};
+          knows r ${prior}; allow r ${grant}; ${rule}`
+        const expected = worlds.every(w => {
+          const base = worlds.filter(v => known(w) === known(v))
+          const cell = base.filter(v => trace(w) === trace(v))
+          return base.every(v => allowed(w) !== allowed(v) || trace(w) === trace(v))
+            && distinct(base, trace) <= 2 ** bits
+            && (!rule.startsWith("retain") || distinct(cell, v => v.x) >= 2)
+            && (!rule.startsWith("preserve") || distinct(cell, v => v.b) === distinct(base, v => v.b))
+        })
+        assert.equal(check(policy, program), expected, policy + program)
+      }
+    }
+  }
 })
 
 for (const engine of [chromium, webkit]) {
@@ -68,6 +134,42 @@ for (const engine of [chromium, webkit]) {
       return new Raspel("/worker.js")[method](...args)
     }, { method, args })
     const ok = true, no = false
+    const fees = { id: "fees", policy: read("../../examples/fees/fees.rpl").toString() }
+    const first = read("../../examples/fees/first.ras").toString()
+    const second = read("../../examples/fees/second.ras").toString()
+    const words = "input x: Int; observer r budget 64; allow r x;"
+    const query = expr => "input x: Int; reveal " + expr + " to r;"
+    assert.equal(await call(left, "verifyMachine", words, query("x / 3")), ok)
+    assert.equal(await call(left, "verifyMachine", words, query("(x+1)-1")), no)
+    assert.equal(await call(left, "verifyMachine", words, query("x - x")), ok)
+    assert.equal(await call(left, "verifyMachine", words, query("x * -1")), no)
+    await assert.rejects(call(left, "verifyMachine", words, query("x / -1")))
+    await assert.rejects(call(left, "verifyMachine", words, query("x*x")))
+    await assert.rejects(call(left, "verifyMachine", words + "assume x > 0 && x < 0;", query("x")))
+    assert.equal(await call(left, "verifyMachine", fees.policy, first), ok)
+    assert.equal(await call(left, "verifyMachine", fees.policy, second), ok)
+    await assert.rejects(call(left, "createMachine", wallet))
+    await assert.rejects(call(left, "admitMachine", fees, first))
+    const fault = { ...fees, id: "fault" }
+    assert.equal(await call(left, "createMachine", fault), ok)
+    await assert.rejects(left.evaluate(async ({ fault, first }) => {
+      const { Raspel } = await import("/index.js")
+      return new Raspel("/abort.js").admitMachine(fault, first)
+    }, { fault, first }))
+    assert.equal(await call(right, "admitMachine", fault, second), ok)
+    assert.equal(await call(left, "createMachine", fees), ok)
+    await assert.rejects(call(left, "createMachine", fees))
+    await assert.rejects(call(left, "create", { ...wallet, id: fees.id }))
+    const attempts = await Promise.all([call(left, "admitMachine", fees, first),
+      call(right, "admitMachine", fees, second)])
+    assert.deepEqual([...attempts].sort(), [no, ok])
+    const accepted = attempts[0] ? first : second
+    const refused = attempts[0] ? second : first
+    await left.reload()
+    await assert.rejects(call(left, "admitMachine", { ...fees, policy: fees.policy + " " }, accepted))
+    await assert.rejects(call(left, "admitMachine", fees, "bad source"))
+    assert.equal(await call(left, "admitMachine", fees, refused), no)
+    assert.equal(await call(right, "admitMachine", fees, accepted), ok)
     const inputs = "input x: Int; input y: Int; input z: Int;"
     const rules = inputs + "observer team budget unlimited; allow team x+y+z; allow team x+y; retain team 2 values of z;"
     const total = inputs + "reveal x+y+z to team;"
@@ -137,6 +239,7 @@ for (const engine of [chromium, webkit]) {
     context = await engine.launchPersistentContext(profile)
     const reopened = await context.newPage()
     await reopened.goto(origin)
+    assert.equal(await call(reopened, "admitMachine", fees, refused), no)
     assert.equal(await call(reopened, "admit", wallet, three), no)
     assert.equal(await charge(reopened, ["a", "b"], "other"), no)
     assert.equal(await charge(reopened, ["a", "b"], "p"), ok)

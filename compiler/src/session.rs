@@ -101,6 +101,54 @@ impl History {
     }
 }
 
+// Browser machine ledgers retain each accepted program in its own namespace.
+// The frame has a distinct prefix so an offline, compacted or mathematical
+// session cannot be used as a local machine approval.
+pub(crate) fn machine_snapshot(
+    rules: &str,
+    previous: Option<(&str, &str)>,
+) -> Result<Option<String>> {
+    use crate::api::{Checker, Integers, Verdict};
+    const PREFIX: &str = "raspel-machine-v1\n";
+    const MAX_BYTES: usize = 65536;
+    if rules.len() > MAX_BYTES {
+        return Err(invalid());
+    }
+    let mut history = if let Some((frame, source)) = previous {
+        if frame.len() > MAX_BYTES || source.len() > MAX_BYTES {
+            return Err(invalid());
+        }
+        let mut h = History::decode(frame.strip_prefix(PREFIX).ok_or_else(invalid)?)?;
+        if h.math_int || h.policy != rules || h.steps != h.retained.len() as u64 || h.steps >= 64 {
+            return Err(invalid());
+        }
+        h.retained.push(source.into());
+        h.steps += 1;
+        h
+    } else {
+        History {
+            math_int: false,
+            policy: rules.into(),
+            steps: 0,
+            retained: vec![],
+        }
+    };
+    let mut bytes = PREFIX.as_bytes().to_vec();
+    history.write(&mut bytes).map_err(|_| invalid())?;
+    if bytes.len() > MAX_BYTES {
+        return Err("machine history limit exceeded".into());
+    }
+    let mut checker = Checker::new(rules, Integers::Machine)?;
+    for source in history.retained.drain(..) {
+        checker.append(&source)?;
+        checker.check_local_size()?;
+    }
+    if checker.verify_machine()? == Verdict::Denied {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8(bytes).map_err(|_| invalid())?))
+}
+
 // Source-only proof context. Take the cut before linking the proposal so
 // none of its own tags or payloads can become evidence for specialization.
 pub(super) struct Extension {

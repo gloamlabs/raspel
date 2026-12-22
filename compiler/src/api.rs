@@ -84,6 +84,28 @@ impl Checker {
         self.link(source)?.verify(solver, None)
     }
 
+    /// Strict local proof of signed arithmetic and all disclosure rules.
+    /// The program is independent of any session. No host solver is called.
+    /// Unsupported fragments and incomplete proofs return an error.
+    pub fn check_machine(&self, source: &str) -> Result<Verdict> {
+        self.link(source)?.verify_machine()
+    }
+
+    pub(crate) fn check_local_size(&self) -> Result<()> {
+        symbolic::local::check_size(&self.graph, &self.contract)
+    }
+
+    pub(crate) fn verify_machine(&self) -> Result<Verdict> {
+        if self.integers != Integers::Machine {
+            return Err("local machine proofs require signed integers".into());
+        }
+        Ok(if symbolic::local::verify(&self.graph, &self.contract)? {
+            Verdict::Verified
+        } else {
+            Verdict::Denied
+        })
+    }
+
     /// Decide only unrestricted affine disclosure over mathematical integers.
     /// This never calls a solver. Unsupported rules and exhausted proof limits
     /// return an error. The supplied program must include the complete trace.
@@ -113,10 +135,14 @@ impl Checker {
     }
 
     fn link(&self, source: &str) -> Result<Self> {
-        let step = parser_mode(source, true)?.program()?;
         let mut candidate = self.clone();
-        candidate.contract.link(&mut candidate.graph, step)?;
+        candidate.append(source)?;
         Ok(candidate)
+    }
+
+    pub(crate) fn append(&mut self, source: &str) -> Result<()> {
+        let step = parser_mode(source, true)?.program()?;
+        self.contract.link(&mut self.graph, step)
     }
 
     fn verify(&self, solver: &Solver<'_>, emit: Option<&dyn Fn(String)>) -> Result<Verdict> {
@@ -144,6 +170,17 @@ pub struct Session {
 }
 
 impl Session {
+    /// Check the entire fixed-input history locally. Errors and denials
+    /// leave the accepted prefix untouched.
+    pub fn admit_machine(&mut self, source: &str) -> Result<Verdict> {
+        let candidate = self.accepted.link(source)?;
+        let verdict = candidate.verify_machine()?;
+        if verdict == Verdict::Verified {
+            self.accepted = candidate;
+        }
+        Ok(verdict)
+    }
+
     /// Append only if the joint proof succeeds. Denials, errors and unwinding
     /// callbacks leave the previous history intact. No actual releases occur.
     pub fn admit(&mut self, source: &str, solver: &Solver<'_>) -> Result<Verdict> {
@@ -154,6 +191,13 @@ impl Session {
         }
         Ok(verdict)
     }
+}
+
+/// Create a fixed-input machine ledger, or append to an existing ledger.
+/// Only a trusted store may supply snapshots. Publish only after the returned
+/// frame has been durably committed. None means denial. Any error also blocks.
+pub fn machine_snapshot(policy: &str, previous: Option<(&str, &str)>) -> Result<Option<String>> {
+    crate::session::machine_snapshot(policy, previous)
 }
 
 /// Local process adapter used by the CLI. Uses RASPEL_Z3 or z3 on PATH.

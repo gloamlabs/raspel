@@ -1,4 +1,4 @@
-//! Single-worker ABI for bounded sessions and independent affine proofs. The host writes four UTF-8
+//! Single-worker ABI for bounded sessions, affine and machine proofs. The host writes four UTF-8
 //! fields into Rust-owned memory. An empty result can never mean approval.
 fn main() {}
 
@@ -37,6 +37,25 @@ mod browser {
         let [policy, edge, source] = fields;
         if input.len() > MAX_FRAME {
             return Err("snapshot too large".into());
+        }
+        if (4..=6).contains(&mode) {
+            if !edge.is_empty() {
+                return Err("expected fixed inputs".into());
+            }
+            return match mode {
+                4 if input.is_empty() => {
+                    let checker = Checker::new(policy, Integers::Machine)?;
+                    Ok((checker.check_machine(source)? == Verdict::Verified)
+                        .then(|| "machine".into()))
+                }
+                5 if input.is_empty() && source.is_empty() => {
+                    raspel::api::machine_snapshot(policy, None)
+                }
+                6 if !input.is_empty() && !source.is_empty() => {
+                    raspel::api::machine_snapshot(policy, Some((input, source)))
+                }
+                _ => Err("invalid machine operation".into()),
+            };
         }
         if mode == 3 {
             if !edge.is_empty() || !input.is_empty() {

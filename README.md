@@ -169,6 +169,7 @@ Start with the [online guides](https://raspel.org/docs/) or run a [use case](doc
 | Guide | [Getting started](docs/alpha.md) | Build the Rust compiler, compile a program and check what two apps learn across runs. |
 | Guide | [Compiler guide](compiler/README.md) | Prove, build, check sessions and run the local runtime with raspelc. |
 | Guide | [Private arithmetic](docs/private-arithmetic.md) | Check which amounts two payroll reports reveal together, without a solver. |
+| Guide | [Solver-free machine proofs](docs/local-machine.md) | Prove signed 64-bit arithmetic safe and check what a sequence of answers reveals. |
 | Guide | [Browser SDK](sdk/README.md) | Check bounded policies in WebAssembly and retain disclosure history across tabs and reloads with TypeScript. |
 | Guide | [Embed the checker](examples/embedding/README.md) | Check a program or a whole session in Rust or WebAssembly with a host-supplied solver. |
 | Guide | [Solana and EVM](docs/chain-targets.md) | Compile public predicates, checked arithmetic and state transitions. See the [Gloam examples](examples/gloam/README.md). |

@@ -666,7 +666,7 @@ fn diagnostic(path: &str, source: &str, message: String) -> String {
     )
 }
 
-const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
+const USAGE: &str = "usage: raspelc prove [--math-int | --no-solver] POLICY.rpl PROGRAM.ras
        raspelc build [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT
        raspelc object [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.o
        raspelc llvm [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.ll
@@ -720,7 +720,9 @@ fn driver(args: &[String]) -> Result<bool> {
         );
         return Ok(true);
     }
+    let local = matches!(args,[cmd,flag,_,_] if cmd=="prove" && flag=="--no-solver");
     let (policy, src, output, unbounded) = match args {
+        [_, _, p, s] if local => (p, s, None, false),
         [cmd, p, s] if cmd == "prove" => (p, s, None, false),
         [cmd, flag, p, s] if cmd == "prove" && flag == "--math-int" => (p, s, None, true),
         [cmd, rest @ ..]
@@ -773,6 +775,12 @@ fn driver(args: &[String]) -> Result<bool> {
     }
     if let Some((_, native::Target::Sbpf | native::Target::Evm, _)) = output {
         native::check_public_predicate(&program, &contract)?;
+    }
+    if local {
+        let accepted = symbolic::local::verify(&program, &contract)?;
+        let verdict = if accepted { "VERIFIED" } else { "DENY" };
+        println!("{verdict} | signed 64-bit integers | local machine proof, no solver");
+        return Ok(accepted);
     }
     let proof_start = std::time::Instant::now();
     if !symbolic::prove(&program, &contract, unbounded)? {

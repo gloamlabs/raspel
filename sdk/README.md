@@ -1,6 +1,6 @@
 # Raspel browser SDK
 
-Run the [bounded Rust checker](../docs/bounded-memory.md) in a dedicated Web Worker. Your host supplies the policy, the transition relation and a proposed program. Raspel checks **all possible answers** before the host discloses anything. The verifier takes no actual wallet balance. There is no remote solver or Z3 dependency in this build.
+Run the Rust checker in a dedicated Web Worker. Choose [signed machine proofs](../docs/local-machine.md) for arithmetic on fixed inputs, [bounded sessions](../docs/bounded-memory.md) for supported transitions, or independent affine proofs over mathematical integers. Raspel checks **all possible answers** before the host discloses anything. The verifier takes no actual wallet balance. There is no remote solver or Z3 dependency in this build.
 
 ## Build from the checkout
 
@@ -16,6 +16,37 @@ npm test
 ```
 
 Serve `dist/worker.js` and `dist/raspel.wasm` together in the same directory on your application origin. Import `dist/index.js` as an ES module or install the built checkout as a local path dependency. TypeScript declarations are included. Allow same-origin workers, same-origin asset fetches and Wasm compilation in your content security policy. Test on localhost or HTTPS.
+
+## Signed arithmetic on fixed inputs
+
+```ts
+import { Raspel, type MachineSession } from "@raspel/browser"
+
+const sdk = new Raspel("/raspel/worker.js")
+const fees: MachineSession = {
+  id: "fee-example",
+  policy: `input balance: Int;
+    assume balance >= 0 && balance <= 10000;
+    observer shop budget 2;
+    allow shop balance - 100 >= 5000;
+    allow shop balance - 101 >= 5000;
+    retain shop 2 values of balance;`,
+}
+const first = "input balance: Int; reveal balance - 100 >= 5000 to shop;"
+const second = "input balance: Int; reveal balance - 101 >= 5000 to shop;"
+
+// Independent analysis only. This reads and writes no history.
+console.log(await sdk.verifyMachine(fees.policy, second)) // true
+
+// Create once before the first release. Resume with admitMachine on reload.
+if (await sdk.createMachine(fees) !== true) throw new Error("Invalid baseline")
+if (await sdk.admitMachine(fees, first) !== true) throw new Error("Refused")
+console.log(await sdk.admitMachine(fees, second)) // false
+```
+
+Only 5,100 cents produces yes followed by no. The second quote could identify the exact balance, so the joint proof refuses it for every customer. The same checker rejects `(x + 1) - 1` for an unrestricted signed input because the first addition can overflow. Write large literals as decimal source text to avoid JavaScript number rounding.
+
+Machine sessions store the exact policy and accepted source in IndexedDB. Keep private values out of both. The full frame is limited to 64 KiB and 64 accepted programs, including repeats. When a limit is reached, block release and preserve the existing history. Never switch to a one-shot check or reset the ID to get around a refusal. The host must bind all related disclosures to one history and enforce the checked operation. See the [proof and limits](../docs/local-machine.md).
 
 ## A disclosure across two days
 
@@ -66,9 +97,9 @@ The special predicate method treats a different question as an independent Boole
 
 ## Boundaries
 
-- The browser uses the bounded fragment with Bool and Int inputs, up to 512 candidate regions, one wide integer axis, a 1 MiB proof summary and 64 KiB per source field. A predicate request covers 1–32 unique subjects. Storage increases with the number of sessions and subjects. For general SMT proofs use the [Rust API](../examples/embedding/README.md).
+- The transition API uses the bounded fragment with Bool and Int inputs, up to 512 candidate regions, one wide integer axis, a 1 MiB proof summary and 64 KiB per source field. A predicate request covers 1–32 unique subjects. Storage increases with the number of sessions and subjects. For general SMT proofs use the [Rust API](../examples/embedding/README.md).
 - Sessions belong to one origin and browser storage partition. They are not shared across devices, profiles, private windows or other origins. [Browser eviction](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria), clearing site data and rollback can lose history. The app owns continuity and must protect the IDs, checker assets, policy and storage. This is not tamper-resistant storage.
-- Policy and transition source text, session IDs, predicate IDs, subject IDs and proof summaries are readable by same-origin scripts. Keep secrets out of them. A digest can still be linkable or guessable.
+- Policy, machine program and transition source text, session IDs, predicate IDs, subject IDs and proof summaries are readable by same-origin scripts. Keep secrets out of them. A digest can still be linkable or guessable.
 - The host controls the actual output. The SDK does not execute proposed programs, intercept unrelated browser traffic, check cryptographic proofs or enforce what a different application releases.
 
 ## Check a complete payroll trace

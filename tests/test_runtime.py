@@ -460,6 +460,9 @@ class Runtime(unittest.TestCase):
             result = subprocess.run([self.cli[0], "prove", rules, source], text=True,
                                     capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0 if safe else 1, (x, y, k, d, result))
+            local = subprocess.run([self.cli[0], "prove", "--no-solver", rules, source],
+                                   env=self.offline, text=True, capture_output=True, timeout=30)
+            self.assertEqual(local.returncode, 0 if safe else 1, (x, y, k, d, local))
             if not safe:
                 self.assertIn("overflow", result.stdout)
 

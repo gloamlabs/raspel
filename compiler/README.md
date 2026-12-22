@@ -6,13 +6,14 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 
 | Goal | Entry point | Input model | Requirements |
 | --- | --- | --- | --- |
-| [Check private arithmetic](../docs/private-arithmetic.md) | `raspelc prove` or `prove --math-int` | Signed 64-bit execution or mathematical analysis | Z3 for machine range proofs, Rust alone for supported mathematical fragments |
+| [Prove signed arithmetic locally](../docs/local-machine.md) | `raspelc prove --no-solver` or `Checker::check_machine` | Fixed Bool and signed Int inputs | Rust or the browser SDK |
+| [Check private arithmetic](../docs/private-arithmetic.md) | `raspelc prove` or `prove --math-int` | Signed 64-bit execution or mathematical analysis | Z3 for default machine range proofs, Rust alone for supported mathematical fragments |
 | Prove a deterministic policy | `raspelc prove` | `.rpl` predicates | Rust toolchain and Z3 |
 | Build a native executable for new inputs | `raspelc build` | `.rpl` predicates, signed 64-bit integers | Rust toolchain, native linker and Z3 |
 | Emit a C-callable object or inspect LLVM IR | `raspelc object`, `raspelc llvm` | Bool and Int slots | Rust and Z3, plus Clang for objects |
 | [Compile a public on-chain check](../docs/chain-targets.md) | `raspelc sbpf`, `raspelc evm` | Public Bool and Int fields, one Bool decision | Built compiler and Z3 |
 | [Write a public state transition](../examples/finance/README.md) | `raspelc state eval`, `state build`, `state evm` | Checked U64 inputs and one typed account | Built compiler |
-| [Embed the checker](../examples/embedding/README.md) | `raspel::api::Checker` | One program or an in-memory history over fixed symbolic inputs | Rust and a trusted SMT solver |
+| [Embed the checker](../examples/embedding/README.md) | `raspel::api::Checker` | One program or an in-memory history over fixed symbolic inputs | Rust, plus a trusted SMT solver for general proofs |
 | Check programs across runs | `raspelc session` | Saved policy and retained programs | Rust 1.89+ and Z3 |
 | Enforce releases locally | `raspelc runtime` | Fixed or changing inputs and recipient mailboxes | Unix, Rust 1.89+ and Z3 for new proofs |
 | Inspect typed registers | `raspelc PROGRAM.ras` | Source only | Rust toolchain |

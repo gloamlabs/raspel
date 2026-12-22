@@ -28,7 +28,7 @@ async function load() {
   requireValid(response.ok)
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {})
   const core = instance.exports as unknown as Core
-  return (mode: 0 | 1 | 2 | 3, config: Policy, source: string, snapshot = ""): string | null => {
+  return (mode: 0 | 1 | 2 | 3 | 4 | 5 | 6, config: Policy, source: string, snapshot = ""): string | null => {
     const rules = field(config.policy)
     const edge = field(config.transition)
     const program = field(source)
@@ -116,10 +116,25 @@ function question(variable: "original" | "other") {
 
 function run(check: Check, request: Request): Verdict | Promise<Verdict> {
   switch (request.op) {
+    case "machine":
     case "affine": {
-      const proof = check(3, { policy: request.policy, transition: "" }, request.program)
-      requireValid(proof === null || proof === "affine")
-      return proof === "affine" ? "verified" : "denied"
+      const proof = check(request.op === "machine" ? 4 : 3,
+        { policy: request.policy, transition: "" }, request.program)
+      requireValid(proof === null || proof === request.op)
+      return proof === request.op ? "verified" : "denied"
+    }
+    case "createMachine":
+    case "admitMachine": {
+      requireValid(!("transition" in request.config))
+      const config = { policy: request.config.policy, transition: "" }
+      return update(["session/" + identity(request.config.id)], old => {
+        const tag = "machine-v1"
+        requireValid(request.op === "createMachine" ? !old : old && old.tag === tag)
+        const frame = request.op === "createMachine"
+          ? check(5, config, "")
+          : check(6, config, request.program, old?.frame)
+        return frame ? { tag, frame } : null
+      })
     }
     case "verify": return check(1, request.config, request.program) ? "verified" : "denied"
     case "create":

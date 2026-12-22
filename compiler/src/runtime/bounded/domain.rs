@@ -40,7 +40,7 @@ fn choices(graph: &Program, policy: &Policy, field: usize) -> Result<Option<Inpu
 
 // Use only required conjuncts. Unbounded ends stay outside i64 until
 // the caller has established which integer semantics apply.
-pub(super) fn bounds(graph: &Program, policy: &Policy, field: usize) -> (i128, i128) {
+pub(crate) fn bounds(graph: &Program, policy: &Policy, field: usize) -> (i128, i128) {
     let (mut lo, mut hi) = (i128::MIN, i128::MAX);
     let mut required = policy.assumptions.clone();
     let mut visited = vec![false; graph.code.len()];

@@ -39,7 +39,7 @@ Use `prove --math-int`, `session init --math-int` or `Integers::Mathematical` fo
 
 A program that returns a value on most balances and traps on one balance reveals a fact through the trap. Raspel checks whether the program is total on its declared domain **before** evaluating the proposed release. The proof uses the policy and source alone. It receives no actual balances.
 
-The signed machine interval is $I=[-2^{63},2^{63}-1]$. Write $D(x)$ for the trusted policy assumptions, $v_i(x)$ for the exact integer result of arithmetic register $i$, and $A$ for all arithmetic registers needed to evaluate $D$. The machine checker asks Z3 whether either kind of counterexample exists.
+The signed machine interval is $I=[-2^{63},2^{63}-1]$. Write $D(x)$ for the trusted policy assumptions, $v_i(x)$ for the exact integer result of arithmetic register $i$, and $A$ for all arithmetic registers needed to evaluate $D$. The default machine checker asks Z3 whether either kind of counterexample exists. The [local machine checker](local-machine.md) proves the same range obligations by covering the input domain with intervals. Use `prove --no-solver` or the browser SDK to select it explicitly.
 
 $$
 \begin{aligned}

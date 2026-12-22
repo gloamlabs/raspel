@@ -3,6 +3,7 @@
 pub(crate) mod affine;
 #[cfg(test)]
 mod history_tests;
+pub(crate) mod local;
 mod machine;
 mod minimum;
 mod order;

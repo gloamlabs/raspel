@@ -9,6 +9,7 @@ use crate::{
     policy::{self, Policy, Scope},
     Program, Result,
 };
+pub(crate) use domain::bounds;
 use domain::Domain;
 use mask::Mask;
 use std::collections::BTreeSet;

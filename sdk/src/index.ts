@@ -7,6 +7,11 @@ export interface Policy {
 export interface Session extends Policy {
   readonly id: string
 }
+export interface MachineSession {
+  readonly transition?: never
+  readonly id: string
+  readonly policy: string
+}
 export interface Predicate {
   /** Stable opaque identities for every subject in the same predicate. */
   readonly subjects: readonly string[]
@@ -14,7 +19,9 @@ export interface Predicate {
   readonly predicate: string
 }
 export type Request =
-  | { op: "affine", policy: string, program: string }
+  | { op: "createMachine", config: MachineSession }
+  | { op: "admitMachine", config: MachineSession, program: string }
+  | { op: "affine" | "machine", policy: string, program: string }
   | { op: "verify", config: Policy, program: string }
   | { op: "create" | "advance", config: Session }
   | { op: "admit", config: Session, program: string }
@@ -41,6 +48,21 @@ export class Raspel {
    * release in the program. This method never reads or updates saved sessions. */
   verifyAffine(policy: string, program: string): Promise<boolean> {
     return this.#run({ op: "affine", policy, program })
+  }
+
+  /** Independent signed 64-bit proof of every intermediate and release. */
+  verifyMachine(policy: string, program: string): Promise<boolean> {
+    return this.#run({ op: "machine", policy, program })
+  }
+
+  /** Pin a fixed-input policy and validate its baseline before any release. */
+  createMachine(config: MachineSession): Promise<boolean> {
+    return this.#run({ op: "createMachine", config })
+  }
+
+  /** Check and durably commit the complete history in one transaction. */
+  admitMachine(config: MachineSession, program: string): Promise<boolean> {
+    return this.#run({ op: "admitMachine", config, program })
   }
 
   /** Create exactly once. An existing id is never overwritten. */
