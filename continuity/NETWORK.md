@@ -62,3 +62,106 @@ The local relays never terminate TLS. All guests share one runner and one
 operator. These tests cover selected failures and recovery schedules. They
 cannot establish geographic independence, real WAN performance, durability
 through a full fleet reset or safety under arbitrary faults.
+
+## Separate hosted runners
+
+The [inter-runner workflow](../.github/workflows/regions.yml) runs four
+witnesses and one native bridge on separate standard GitHub-hosted runners.
+It exercises real network paths and controlled loss of witness services.
+GitHub selects the regions. A successful workflow alone cannot establish
+geographic separation.
+
+Each runner generates fresh keys. The jobs exchange public certificates, random
+database IDs, temporary relay addresses and digests of one-use test commands
+through artifacts scoped to the workflow run and attempt. Artifacts expire
+after one day. Trust includes the repository, CI and artifact service.
+A Cloudflare Quick Tunnel per witness carries WebSocket frames to a fixed
+loopback adapter. The adapter forwards the Rust RPC stream without terminating
+its inner pinned TLS connection. The public adapter accepts only a predetermined
+sequence of stop and start tokens, plus a separate exit token. The relay
+provider can see control traffic, endpoint metadata, timing and lengths, and
+can interrupt traffic. This fixture is only for synthetic CI data. The test
+never uses a real disclosure history or a production identity.
+
+A run checks the original predicate and a changed predicate, stops each witness
+in turn, then stops the first two simultaneously. It checks the policy again
+during staggered recovery. Witness restarts reopen that job's SQLite file.
+The final phase permanently ends job 2 and then job 3. The client checks the
+GitHub Jobs API for completed teardown before each set of requests. It keeps
+its original roster and tries both previously seen and fresh subjects. The
+test covers loss of these endpoints. It does not simulate loss of an entire
+cloud provider's control plane or a regional storage failure.
+
+For a local rehearsal with the release binaries built, install
+`websockets==15.0.1` in a temporary Python environment and run
+`python3 lab/regions.py local` from `continuity/`. To check a completed
+workflow, inspect its status, then run the following command.
+
+```sh
+gh run view "$RUN_ID" --log | python3 lab/placement.py
+```
+
+Check that all jobs passed, including teardown, and map the four witness
+locations using the named providers' region tables. Two providers may use
+different labels for the same metropolitan area. Exclude the client from
+the region count. Results include relay overhead and the path through the
+client, so they are unsuitable as direct inter-region latency benchmarks.
+
+### Recorded runs on the test branch
+
+The [first service run](https://github.com/gloamlabs/raspel/actions/runs/51063725884)
+at `6aa1c3b` passed 14 checks. In roster order, GitHub reported Azure West US 2,
+East US 2, Central US and South Central US. These correspond to Washington,
+Virginia, Iowa and Texas in [Microsoft's region list](https://learn.microsoft.com/en-us/azure/reliability/regions-list).
+The separate client also ran in West US 2. Use `placement.py --service-only`
+to check this version of the experiment.
+
+The [first attempt at full job loss](https://github.com/gloamlabs/raspel/actions/runs/51064506878)
+at `865c4c0` failed before enrollment. The readiness probe timed out on
+slot 0, so the run supplied no disclosure results. The replacement probe
+requires the remote adapter to connect to the local witness listener and
+acknowledge readiness. The subsequent authenticated enrollment checks pins.
+
+The [instrumented retry](https://github.com/gloamlabs/raspel/actions/runs/51065228038)
+at `578934b` recorded repeated DNS lookup failures on the client for slot 1.
+It also stopped before enrollment. The workflow now creates the relay during
+compilation, checks name resolution before publishing addresses and gives
+the client a longer readiness window. The bridge's RPC and quorum deadlines
+are unchanged.
+
+[Attempt 1 of the full test](https://github.com/gloamlabs/raspel/actions/runs/51065906987/attempts/1)
+at `2371324` passed the 19 decision checks across three Azure regions.
+The placement check correctly failed because slots 0 and 1 both ran in
+East US. After the North Central US job finished, the client retained the
+old denial, committed a new subject and rejected a different predicate for
+that subject. After West US 3 also finished, both a repeat and a fresh request
+returned BLOCK. Use `gh run view 51065906987 --attempt 1 --log` for this run.
+
+[Attempt 2 of the full test](https://github.com/gloamlabs/raspel/actions/runs/51065906987/attempts/2)
+at the same revision passed all 19 checks with four distinct witness worker
+IDs and four distinct regions. GitHub assigned the [AWS](https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html)
+and [Azure](https://learn.microsoft.com/en-us/azure/reliability/regions-list)
+locations below.
+
+| Role | Provider and region | Location |
+| --- | --- | --- |
+| Witness 0 | AWS us-west-2 | Oregon |
+| Witness 1 | Azure westus3 | Phoenix, Arizona |
+| Witness 2 | Azure northcentralus | Illinois |
+| Witness 3 | Azure westcentralus | Wyoming |
+| Client | Azure southcentralus | Texas |
+
+The Illinois job completed at 13:16:29 UTC on 22 December 2026. The client
+confirmed completion, checked a prior denial, admitted a fresh subject and
+denied its changed predicate. The Wyoming job completed at 13:16:41 UTC.
+After confirmation, the remaining pair returned no authorization for either
+a repeat or a new subject. All five cleanup steps succeeded. Temporary
+artifacts were removed after each attempt.
+
+```sh
+gh run view 51065906987 --attempt 2 --log | python3 lab/placement.py
+```
+
+The [recorded observations](lab/observations.json) contain the measured
+client times and verdicts from this attempt. These are individual trials
+through temporary relays. No cloud region itself was taken offline.
