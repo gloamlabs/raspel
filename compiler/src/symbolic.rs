@@ -919,6 +919,14 @@ pub(crate) struct Rewrite {
 }
 
 const REWRITE_OPTIONS: &str = "(set-option :timeout 250)\n";
+// The speculative joint query is one solver call that can replace up to
+// MAX_QUERIES individual proofs, so an unknown answer is retried once with
+// this budget. At 250 ms it intermittently returned unknown on a loaded
+// machine and the planner fell back to 64 individual queries; at 1 s it was
+// reliable in five of five runs. The stored universal formula keeps
+// REWRITE_OPTIONS so JointProof::instantiate can compare query strings
+// exactly.
+const JOINT_OPTIONS: &str = "(set-option :timeout 1000)\n";
 
 pub(crate) struct KnowledgeCheck {
     pub known: bool,
@@ -1022,6 +1030,23 @@ pub(crate) struct JointProof {
     universal: Option<String>,
 }
 
+// The speculative joint query can replace up to MAX_QUERIES individual
+// proofs, so an unknown answer is retried once with a larger budget. A
+// conclusive answer is never retried.
+fn proves_joint_query_retrying(query: &str) -> Result<bool> {
+    match solve(query)?.as_str() {
+        "unsat" => Ok(true),
+        "sat" => Ok(false),
+        "unknown" => match solve(&query.replacen(REWRITE_OPTIONS, JOINT_OPTIONS, 1))?.as_str() {
+            "unsat" => Ok(true),
+            // Still inconclusive at the larger budget: not proved.
+            "sat" | "unknown" => Ok(false),
+            _ => Err("unexpected joint rewrite result".into()),
+        },
+        _ => Err("unexpected joint rewrite result".into()),
+    }
+}
+
 fn proves_joint_query(query: &str) -> Result<bool> {
     match solve(query)?.as_str() {
         "unsat" => Ok(true),
@@ -1032,6 +1057,7 @@ fn proves_joint_query(query: &str) -> Result<bool> {
 
 // None means the formulas differ and no query was sent. Only a
 // universal equality can cover an arbitrary number of guarded slots.
+// Same query family as check_joint_rewrite, so the same retry applies.
 pub(crate) fn check_repeated_choices(
     program: &Program,
     values: &Values,
@@ -1040,7 +1066,7 @@ pub(crate) fn check_repeated_choices(
     values
         .choice_query(program, proposals)
         .as_deref()
-        .map(proves_joint_query)
+        .map(proves_joint_query_retrying)
         .transpose()
 }
 
@@ -1052,9 +1078,12 @@ pub(crate) fn check_joint_rewrite(
     values: &Values,
     proposals: &[Rewrite],
 ) -> Result<Option<JointProof>> {
+    // Keep the stored formula as generated, with REWRITE_OPTIONS, so that
+    // JointProof::instantiate can compare query strings exactly. The retry
+    // changes only the options of a second attempt.
     let universal = values.choice_query(program, proposals);
     let proved = if let Some(query) = &universal {
-        proves_joint_query(query)?
+        proves_joint_query_retrying(query)?
     } else {
         let mut smt = rewrite_domain(program, policy, proposals);
         smt.push_str("(assert (or");
@@ -1062,7 +1091,7 @@ pub(crate) fn check_joint_rewrite(
             write!(smt, " {}", difference(program, p)?).unwrap();
         }
         smt.push_str("))\n(check-sat)\n");
-        proves_joint_query(&smt)?
+        proves_joint_query_retrying(&smt)?
     };
     Ok(proved.then_some(JointProof { universal }))
 }

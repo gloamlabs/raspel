@@ -2288,6 +2288,38 @@ class Symbolic(unittest.TestCase):
         _, log = self.native_artifact(policy, choices, "unknown-template.ll", mode="llvm", env=env)
         self.assertIn("queries=64 rewrites=63", log)
 
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_joint_proof_survives_a_slow_first_query(self):
+        """An inconclusive first attempt is retried once at the larger
+        budget, and a conclusive retry keeps the joint proof."""
+        prefix = "input x: Int; input p: Int; "
+        policy = prefix + "observer r budget 7; " + "".join(
+            f"allow r x >= {k}; " for k in range(65))
+        choices = prefix + "".join(
+            f"reveal if x >= p {{ p >= {k} || x >= {k} }} "
+            f"else {{ p >= {k} && x >= {k} }} to r; " for k in range(65))
+        capture, env = self.capture_last_query()
+        # Unknown to the first attempt only. The joint query is the only
+        # formula declaring k0, and the retry carries the larger budget,
+        # so everything else still reaches the real solver unchanged.
+        wrapper = self.root / "slow-first"
+        wrapper.write_text('#!/bin/sh\ncat > "$CAPTURE"\n'
+                           'if grep -q "(declare-const k0 Int)" "$CAPTURE"; then\n'
+                           '  if grep -q "(set-option :timeout 1000)" "$CAPTURE"; then\n'
+                           '    exec "$SOLVER" "$@" < "$CAPTURE"\n'
+                           '  fi\n'
+                           '  echo unknown\n'
+                           'else\n'
+                           '  exec "$SOLVER" "$@" < "$CAPTURE"\n'
+                           'fi\n')
+        wrapper.chmod(0o700)
+        env["RASPEL_Z3"] = str(wrapper)
+        _, log = self.native_artifact(policy, choices, "slow-first.ll", mode="llvm", env=env)
+        # The retry proved the tuple, so no individual fallback ran, and
+        # the last query sent to the solver is the retried one.
+        self.assertIn("queries=1 rewrites=65", log)
+        self.assertIn("(set-option :timeout 1000)", capture.read_text())
+
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_joint_proof_can_exceed_the_individual_search_limit(self):
         prefix = "input x: Int; input pivot: Int; "

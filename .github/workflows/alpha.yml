@@ -65,3 +65,25 @@ jobs:
         run: node --test apps/reserve/server.test.mjs
       - name: Compare ordinary and specialized mailbox snapshots
         run: python3 benchmarks/persistent.py --samples 8
+
+  symbolic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Set up the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Install Z3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+      - name: Build the compiler
+        run: cargo build --release --locked --manifest-path compiler/Cargo.toml
+      - name: Test the symbolic checker against the finite oracle
+        run: python3 -m unittest discover -s tests -p 'test_symbolic.py' -v
+      - name: Run the differential oracle
+        run: python3 benchmarks/differential.py
