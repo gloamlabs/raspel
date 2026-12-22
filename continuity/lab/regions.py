@@ -134,12 +134,17 @@ async def witness(root, i, public, port, ready=None):
                     node.start()
                 print(f"witness {i} {action} confirmed", flush=True)
                 await ws.send(action)
-            elif ws.request.path == "/rpc" and node.process.poll() is None:
+            elif ws.request.path in ("/rpc", "/ready") and node.process.poll() is None:
                 r, w = await asyncio.open_connection(
                     "127.0.0.1", int(node.addr.split(":")[1])
                 )
-                await asyncio.wait_for(relay(ws, r, w), 12)
-        except (OSError, ConnectionClosed, TimeoutError):
+                if ws.request.path == "/ready":
+                    w.close()
+                    await w.wait_closed()
+                    await ws.send("ready")
+                else:
+                    await asyncio.wait_for(relay(ws, r, w), 12)
+        except (OSError, ConnectionClosed, asyncio.TimeoutError):
             pass
 
     try:
@@ -190,7 +195,7 @@ class Remote:
             async with socket(self.url + "/rpc") as ws:
                 self.rpcs += 1
                 await relay(ws, reader, writer)
-        except (OSError, WebSocketException, TimeoutError):
+        except (OSError, WebSocketException, asyncio.TimeoutError):
             pass
         finally:
             writer.close()
@@ -247,13 +252,24 @@ async def client(root, publics, local=False):
 
         # Wait for each relay to accept traffic before enrollment. Never retry a write.
         async def ready(n):
-            for _ in range(30):
+            for attempt in range(30):
                 try:
-                    async with socket(n.url + "/rpc") as ws:
-                        await asyncio.wait_for(await ws.ping(), 3)
-                        return
-                except (OSError, WebSocketException, TimeoutError):
-                    await asyncio.sleep(2)
+                    async with socket(n.url + "/ready") as ws:
+                        if await asyncio.wait_for(ws.recv(), 3) == "ready":
+                            print(f"Witness {n.i} reachable", flush=True)
+                            return
+                except (OSError, WebSocketException, asyncio.TimeoutError) as error:
+                    if attempt % 5 == 0:
+                        print(
+                            "Preflight",
+                            n.i,
+                            type(error).__name__,
+                            getattr(
+                                getattr(error, "response", None), "status_code", ""
+                            ),
+                            flush=True,
+                        )
+                await asyncio.sleep(2)
             raise RuntimeError(f"Witness {n.i} unreachable")
 
         await asyncio.gather(*(ready(n) for n in nodes))

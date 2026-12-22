@@ -10,7 +10,7 @@ permissions:
 jobs:
   test:
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - {slot: client, runner: ubuntu-24.04}
