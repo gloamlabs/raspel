@@ -138,4 +138,24 @@ async function loadQuote(
 
 The returned module was compiled from the exact byte snapshot that passed verification. A rejected promise blocks execution. Never retry by directly compiling the original bytes. Never obtain the trusted policy, source or verifier from the untrusted artifact.
 
-For the fee example `evaluate(5100n)` returns `[1n, 1n, 1n]` for validity, presence and answer. Keep the full tuple in the trusted host. Send only the authorized slot to its declared recipient. This call checks one complete program and does not charge IndexedDB. For separate releases over the same inputs, enforce the cumulative policy before each release with `admitMachine` or include the complete history in a joint proof.
+For the fee example `evaluate(5100n)` returns `[1n, 1n, 1n]` for validity, presence and answer. Keep the full tuple in the trusted host. Send only the authorized slot to its declared recipient. This call checks one complete program and does not charge IndexedDB. For separate certified releases over the same inputs use the session methods below from the first disclosure.
+
+## Compose certified modules
+
+Use a stable, host-controlled ID and a pinned policy for one fixed set of inputs. The policy and expected source come from the trusted application. The two binaries may come from an untrusted producer.
+
+```ts
+import { startCertifiedSession, admitCertifiedModule } from "@raspel/browser/proof"
+
+const session = { id: "wallet", policy }
+
+// Provision once. The first approval creates and charges the session.
+const first = await startCertifiedSession(session, sourceA, wasmA, proofA)
+
+// Later, including after reload. A rejection must block the release.
+const next = await admitCertifiedModule(session, sourceB, wasmB, proofB)
+```
+
+Both calls return a compiled `WebAssembly.Module` only after the checkpoint commits. The dedicated worker verifies and compiles the new byte snapshot, then composes its summary with the latest IndexedDB state inside one read-write transaction. The caller owns input binding and recipient routing. The [fee example](../proof/COMPOSITION.md) deliberately rejects the second call.
+
+Keep this mode separate from source-based sessions. Missing or incompatible history, duplicate creation, changed policy, bad certificates, storage failures, exhausted proof limits and unsafe joins reject the promise. Never fall back to independent verification. The browser stores the policy, ID, symbolic regions and per-scope class labels. Same-origin scripts can read or modify these records. IndexedDB supplies local transaction ordering within one storage partition. It cannot prevent history deletion, rollback or separate devices starting independent histories.

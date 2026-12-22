@@ -2,6 +2,8 @@
 
 A recipient can check an exact WebAssembly module against an expected Raspel policy and the complete program before running it. The recipient builds this small Rust verifier independently. Its dependency graph contains only the Rust standard library. No Raspel compiler, solver, private input, signature or remote service participates in verification.
 
+For multiple executions, [compose verified summaries](COMPOSITION.md) to check the cumulative disclosure without reopening old programs.
+
 ## Verify a fee quote
 
 Run these commands from the repository root. The producer can run on a separate machine.
@@ -38,7 +40,7 @@ cargo run --locked --manifest-path compiler/Cargo.toml -- \
   certify "$p/fees.rpl" "$out/both.ras" -o "$out/both"
 ```
 
-Certification fails with a support violation. A certificate covers one complete fixed-input program. **Two separate certificates do not establish a joint guarantee.** A trusted host must include all related disclosures in the expected trace or use a persistent admission check for the proposed release, including its history. The verifier cannot detect a history that the host omits.
+Certification fails with a support violation. A certificate covers one complete fixed-input program. **Two separate certificates do not establish a joint guarantee.** Use [summary composition](COMPOSITION.md) or include all related disclosures in the expected trace. The verifier cannot detect a history that the host omits.
 
 ## What the verifier establishes
 

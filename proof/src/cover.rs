@@ -4,7 +4,7 @@ use super::{Graph, Op, Result, Scope, Ty};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-struct Span(i64, i64);
+pub(super) struct Span(pub i64, pub i64);
 const ZERO: Span = Span(0, 0);
 const ONE: Span = Span(1, 1);
 const BIT: Span = Span(0, 1);
@@ -17,7 +17,7 @@ fn outcome(always: bool, never: bool) -> Span {
         BIT
     }
 }
-fn transfer(op: Op, row: &[Span]) -> Result<Span> {
+pub(super) fn transfer(op: Op, row: &[Span]) -> Result<Span> {
     Ok(match op {
         Op::Input => unreachable!(),
         Op::Literal(n) => Span(n, n),
@@ -68,11 +68,11 @@ fn transfer(op: Op, row: &[Span]) -> Result<Span> {
 
 type Key = Vec<i64>;
 #[derive(Default)]
-struct Group {
+pub(super) struct Group {
     authorized: BTreeMap<Key, Key>,
     traces: BTreeMap<Key, Vec<Vec<Span>>>,
 }
-type Groups = BTreeMap<Key, Group>;
+pub(super) type Groups = BTreeMap<Key, Group>;
 
 // Independently propagate agreement from explicitly granted input words.
 // 0 means no agreement, 1 means authorized, 2 means already known.
@@ -151,20 +151,33 @@ fn record(
     {
         return Err("unauthorized distinction");
     }
+    charge(
+        group,
+        trace,
+        s.bits,
+        s.targets.iter().map(|&(i, _)| (i, row[i])),
+        inputs,
+    )
+}
+
+pub(super) fn charge(
+    group: &mut Group,
+    trace: Key,
+    bits: Option<u32>,
+    targets: impl ExactSizeIterator<Item = (usize, Span)>,
+    inputs: usize,
+) -> Result<()> {
     let sets = group
         .traces
         .entry(trace)
-        .or_insert_with(|| vec![vec![]; s.targets.len()]);
-    for (pieces, &(target, _)) in sets.iter_mut().zip(&s.targets) {
-        let span = row[target];
+        .or_insert_with(|| vec![vec![]; targets.len()]);
+    for (pieces, (target, span)) in sets.iter_mut().zip(targets) {
         if target >= inputs && span.0 != span.1 {
             return Err("unresolved target");
         }
         pieces.push(span);
     }
-    if s.bits
-        .is_some_and(|b| group.traces.len() > 1usize.checked_shl(b).unwrap_or(usize::MAX))
-    {
+    if bits.is_some_and(|b| group.traces.len() > 1usize.checked_shl(b).unwrap_or(usize::MAX)) {
         return Err("budget exceeded");
     }
     Ok(())
@@ -185,9 +198,9 @@ fn support(pieces: &mut [Span]) -> u128 {
     }
     n
 }
-fn finish(s: &Scope, groups: Groups) -> Result<()> {
+pub(super) fn finish(targets: &[(usize, Option<u32>)], groups: Groups) -> Result<()> {
     for mut g in groups.into_values() {
-        for (i, &(_, minimum)) in s.targets.iter().enumerate() {
+        for (i, &(_, minimum)) in targets.iter().enumerate() {
             let required = match minimum {
                 Some(n) => u128::from(n),
                 None => {
@@ -207,7 +220,12 @@ fn finish(s: &Scope, groups: Groups) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check(g: &Graph, validation: &[bool], mut data: &[u8]) -> Result<()> {
+pub(super) fn check(
+    g: &Graph,
+    validation: &[bool],
+    mut data: &[u8],
+    mut leaf: impl FnMut(&Graph, &[Span]) -> Result<()>,
+) -> Result<()> {
     let mut pending = vec![g.code[..g.inputs]
         .iter()
         .map(|(ty, _)| {
@@ -268,6 +286,7 @@ pub(super) fn check(g: &Graph, validation: &[bool], mut data: &[u8]) -> Result<(
                 for ((s, cells), check) in g.scopes.iter().zip(&mut groups).zip(&checks) {
                     record(s, cells, &row, g.inputs, check)?;
                 }
+                leaf(g, &row)?;
             }
         }
     }
@@ -275,7 +294,7 @@ pub(super) fn check(g: &Graph, validation: &[bool], mut data: &[u8]) -> Result<(
         return Err("trailing proof or empty domain");
     }
     for (s, cells) in g.scopes.iter().zip(groups) {
-        finish(s, cells)?;
+        finish(&s.targets, cells)?;
     }
     Ok(())
 }

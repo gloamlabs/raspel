@@ -1,6 +1,8 @@
 //! Independent replay of Raspel proof-carrying Wasm. No compiler, solver,
 //! optimizer, host callbacks or private input values enter this checker.
 #![forbid(unsafe_code)]
+mod compose;
+pub use compose::{Summary, MAX_SNAPSHOT};
 mod cover;
 mod source;
 mod wasm;
@@ -75,6 +77,16 @@ impl Graph {
 /// program. The host must only execute the same verified bytes, deliver slots
 /// to their declared recipients, and account for prior disclosures.
 pub fn verify(policy: &str, program: &str, module: &[u8], proof: &[u8]) -> Result<()> {
+    inspect(policy, program, module, proof, |_, _| Ok(()))
+}
+
+fn inspect(
+    policy: &str,
+    program: &str,
+    module: &[u8],
+    proof: &[u8],
+    leaf: impl FnMut(&Graph, &[cover::Span]) -> Result<()>,
+) -> Result<()> {
     if policy.len() > MAX_SOURCE
         || program.len() > MAX_SOURCE
         || module.len() > MAX_ARTIFACT
@@ -94,7 +106,7 @@ pub fn verify(policy: &str, program: &str, module: &[u8], proof: &[u8]) -> Resul
     if module != wasm::expected(&graph, &validation) {
         return Err("Wasm mismatch");
     }
-    cover::check(&graph, &validation, tree)
+    cover::check(&graph, &validation, tree, leaf)
 }
 
 #[cfg(test)]

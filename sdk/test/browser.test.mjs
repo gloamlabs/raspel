@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createServer } from "node:http"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -28,6 +28,13 @@ const assets = new Map([
   ["/proof.wasm", ["application/wasm", read("../dist/proof.wasm")]],
   ["/index.js", ["text/javascript", read("../dist/index.js")]],
   ["/worker.js", ["text/javascript", read("../dist/worker.js")]],
+  ["/abort-proof.js", ["text/javascript", `
+    IDBObjectStore.prototype.put = () => { throw new DOMException("storage failure", "QuotaExceededError") }
+    import "./proof-worker.js"
+  `]],
+  ["/stale-worker.js", ["text/javascript", `
+    self.onmessage = async ({ data }) => self.postMessage(await WebAssembly.compile(data.bytes))
+  `]],
   ["/abort.js", ["text/javascript", `
     const put = IDBObjectStore.prototype.put
     let writes = 0
@@ -111,17 +118,24 @@ test("masked disclosures agree with exhaustive finite observation classes", asyn
   }
 })
 
-function certifiedExample() {
+function certifiedExample(program) {
   const tmp = mkdtempSync(join(tmpdir(), "raspel-proof-"))
   try {
     const dir = join(tmp, "bundle")
+    const source = join(tmp, "step.ras")
+    writeFileSync(source, program)
     execFileSync("cargo", ["run", "--locked", "--quiet", "--manifest-path", "../compiler/Cargo.toml",
-      "--", "certify", "../examples/fees/fees.rpl", "../examples/fees/first.ras", "-o", dir],
+      "--", "certify", "../examples/fees/fees.rpl", source, "-o", dir],
       { cwd: new URL("../", import.meta.url), env: { ...process.env, RASPEL_Z3: join(tmp, "no-z3") } })
     return ["program.wasm", "program.rproof"].map(file => [...readFileSync(join(dir, file))])
   } finally { rmSync(tmp, { recursive: true, force: true }) }
 }
-const bundle = certifiedExample()
+const first = read("../../examples/fees/first.ras").toString()
+const second = read("../../examples/fees/second.ras").toString()
+const neutral = "input balance: Int; reveal true to shop;"
+const bundle = certifiedExample(first)
+const certificates = [bundle, certifiedExample(second), certifiedExample(neutral)]
+const programs = [first, second, neutral]
 
 for (const engine of [chromium, webkit]) {
   test(engine.name() + " local admission and recovery", async t => {
@@ -153,8 +167,6 @@ for (const engine of [chromium, webkit]) {
     }, { method, args })
     const ok = true, no = false
     const fees = { id: "fees", policy: read("../../examples/fees/fees.rpl").toString() }
-    const first = read("../../examples/fees/first.ras").toString()
-    const second = read("../../examples/fees/second.ras").toString()
     const checked = await left.evaluate(async ({ policy, first, second, bundle }) => {
       const { verifiedModule } = await import("/proof.js")
       const [wasm, proof] = bundle.map(bytes => new Uint8Array(bytes))
@@ -174,6 +186,41 @@ for (const engine of [chromium, webkit]) {
     }, { policy: fees.policy, first, second, bundle })
     assert.deepEqual(checked.outputs, [[0,0,0], [1,1,0], [1,1,1], [0,0,0]])
     assert.deepEqual(checked.rejected, [true,true,true,true])
+    const admit = (page, index, start = false, worker, session = "certs") => page.evaluate(
+      async ({ policy, program, pair, start, worker, session }) => {
+        const api = await import("/proof.js")
+        const [bytes, proof] = pair.map(data => new Uint8Array(data))
+        const op = start ? api.startCertifiedSession : api.admitCertifiedModule
+        const module = await op({ id: session, policy }, program, bytes, proof, worker)
+        return (await WebAssembly.instantiate(module)).exports.evaluate(5100n).map(Number)
+      }, { policy: fees.policy, program: programs[index], pair: certificates[index], start, worker, session })
+    const saved = page => page.evaluate(async () => {
+      return new Promise((resolve, reject) => {
+        const open = indexedDB.open("raspel.browser", 1)
+        open.onsuccess = () => {
+          const read = open.result.transaction("sessions").objectStore("sessions").get("session/certs")
+          read.onsuccess = () => { resolve([...read.result.frame]); open.result.close() }
+          read.onerror = reject
+        }
+      })
+    })
+    await assert.rejects(admit(left, 0))
+    await assert.rejects(admit(left, 0, true, "/stale-worker.js"))
+    assert.deepEqual(await admit(left, 2, true), [1,1,1])
+    await assert.rejects(admit(left, 0, true))
+    await assert.rejects(call(left, "createMachine", { ...fees, id: "certs" }))
+    const baseline = await saved(left)
+    await assert.rejects(admit(left, 0, false, "/abort-proof.js"))
+    assert.deepEqual(await saved(right), baseline)
+    const race = await Promise.allSettled([admit(left, 0), admit(right, 1)])
+    assert.equal(race.filter(r => r.status === "fulfilled").length, 1)
+    const win = race[0].status === "fulfilled" ? 0 : 1
+    const checkpoint = await saved(left)
+    assert.equal(Buffer.from(checkpoint).includes(programs[win]), false)
+    assert.deepEqual(await admit(right, win), [1,1,1-win])
+    await left.reload()
+    await assert.rejects(admit(left, 1-win))
+    assert.deepEqual(await saved(right), checkpoint)
     const words = "input x: Int; observer r budget 64; allow r x;"
     const query = expr => "input x: Int; reveal " + expr + " to r;"
     assert.equal(await call(left, "verifyMachine", words, query("x / 3")), ok)
@@ -276,6 +323,9 @@ for (const engine of [chromium, webkit]) {
     context = await engine.launchPersistentContext(profile)
     const reopened = await context.newPage()
     await reopened.goto(origin)
+    await assert.rejects(admit(reopened, 1-win))
+    assert.deepEqual(await admit(reopened, win), [1,1,1-win])
+    assert.deepEqual(await saved(reopened), checkpoint)
     assert.equal(await call(reopened, "admitMachine", fees, refused), no)
     assert.equal(await call(reopened, "admit", wallet, three), no)
     assert.equal(await charge(reopened, ["a", "b"], "other"), no)
