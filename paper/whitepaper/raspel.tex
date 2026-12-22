@@ -174,7 +174,7 @@ Research preview. This edition treats the finite 0.3 model and its reference che
 \begin{center}
 \begin{minipage}{.86\textwidth}
 {\sffamily\bfseries\color{rblue}Abstract.}\enspace
-Raspel is a privacy-native programming language for humans and AI agents. It treats \emph{information disclosure} as a computational resource: every value that leaves a computation is a release to a named observer, and the language tracks what each observer, and each coalition of observers that can pool records, is able to infer. We define a finite core in which a program proposes observations and a policy constrains what each recipient can learn. The semantics retains, for every recipient, an initial partition and a cumulative partition of the possible worlds; coalitions combine histories over a common set of worlds. We derive a sequential bound on distinguishable transcripts, characterize the state required for exact replay across restarts, prove a lower bound on that state, and prove a safety invariant for serialized updates. Positive world weights extend the model to correlated and randomized observations, where we separate three measures of inference (average information, optimal one-guess success and worst-case posterior lift) and enforce the last with exact rational arithmetic. A worked example shows a second measurement raising posterior confidence from 75\% to 90\% while optimal guessing accuracy stays at 75\%. We describe an executable reference checker that implements the judgment, evaluate it against exhaustive finite cases, and set out a type-and-effect design and compiler architecture for general-purpose programs, stating which parts are proven, which are implemented, and which remain conjecture. A worked example shows why limiting the number of possible answers and protecting the smallest group of possible secrets require separate checks.
+Raspel is a privacy-native programming language for humans and AI agents. It treats \emph{information disclosure} as a computational resource: every value that leaves a computation is a release to a named observer, and the language tracks what each observer, and each coalition of observers that can pool records, is able to infer. We define a finite core in which a program proposes observations and a policy constrains what each recipient can learn. The semantics retains, for every recipient, an initial partition and a cumulative partition of the possible worlds; coalitions combine histories over a common set of worlds. We derive a sequential bound on distinguishable transcripts, characterize the state required for exact replay across restarts, prove a lower bound on that state, and prove a safety invariant for serialized updates. Positive world weights extend the model to correlated and randomized observations, where we separate three measures of inference (average information, optimal one-guess success and worst-case posterior lift) and enforce the last with exact rational arithmetic. A worked example shows a second measurement raising posterior confidence from 75\% to 90\% while optimal guessing accuracy stays at 75\%. We describe an executable reference checker that implements the judgment, evaluate it against exhaustive finite cases, and set out a type-and-effect design and compiler architecture for general-purpose programs, stating which parts are proven, which are implemented, and which remain open. A worked example shows why limiting the number of possible answers and protecting the smallest group of possible secrets require separate checks.
 \end{minipage}
 \end{center}
 
@@ -193,7 +193,7 @@ Results carry chips that state their provenance and status.\\[6pt]
 \Tested{n=4} & Checked exhaustively by the 0.3 test suite on a small domain.\\
 \Implemented & Present in the 0.3 reference checker.\\
 \Proposed & A design proposal in this edition. Later work in the repository may implement a different version.\\
-\Conj\ \Open & A claim we believe but have not proved, or a question we cannot yet answer.\\
+\Open & A claim we believe but have not proved, or a question we cannot yet answer.\\
 \New & Added while preparing this edition; not in the 0.3 technical note.\\
 \Revised\ \False & Changed after engineering review of this edition; a claim that review disproved.\\
 \end{tabular}
@@ -863,7 +863,7 @@ REJECTED | state unchanged
 % ================================================================== 15
 \section{Type and effect system proposals}\label{sec:types}
 
-\noindent\Proposed\quad \emph{This section records the edition-0.3 design direction and the one proven fact it rests on. The repository has since implemented a separate, conservative treatment of disclosure in its Rust compiler (design notes 01 to 04); its claims are not restated here. This revision corrects the conditional rule below, which was unsound as first stated (\cref{rem:ifcounter}).}
+\noindent\Proposed\quad \emph{This section records the edition-0.3 design direction and the proven results it rests on. The repository has since implemented a separate, conservative treatment of disclosure in its Rust compiler (design notes 01 to 04); its claims are not restated here. This revision corrects the conditional rule below, which was unsound as first stated (\cref{rem:ifcounter}).}
 
 \subsection{The soundness obligation}
 
@@ -887,7 +887,7 @@ We propose that each function carry a \emph{disclosure effect}: a finite map fro
 \Delta ::= \varnothing \;\mid\; \Delta,\ \mathsf{disclose}[o](V),\qquad
 \Gamma\vdash e : \tau \,!\, (\Delta,R).
 \end{equation}
-Here $R$ over-approximates the observers that may see an event of $e$, independently of what the events carry; a missing entry of $\Delta$ denotes $\bot$. Sequencing joins effects pointwise and unites recipient sets; a \code{send} to $o$ of a value computed by a view $V$ contributes $\mathsf{disclose}[o](V)$ and adds $o$ to $R$, even when the payload is constant; branching charges the condition to every observer that may see an event in either branch. A soundness theorem would state that the effect of every well-typed program is a summary in the sense of \cref{prop:coarsen} for each observer.
+Here $R$ over-approximates the observers that may see an event of $e$, independently of what the events carry; a missing entry of $\Delta$ denotes $\bot$. Sequencing joins effects pointwise and unites recipient sets; a \code{send} to $o$ of a value computed by a view $V$ contributes $\mathsf{disclose}[o](V)$ and adds $o$ to $R$, even when the payload is constant; branching charges the condition to every observer that may see an event in either branch. A soundness theorem would state that the effect of every well-typed program is a summary in the sense of \cref{prop:coarsen} for each observer; the theorem below is that statement.
 
 \begin{center}
 \AxiomC{$\Gamma\vdash e:\tau\,!\,(\Delta,R)$}
@@ -905,16 +905,30 @@ Here $R$ over-approximates the observers that may see an event of $e$, independe
 \end{center}
 \noindent where $\Delta_c$ contains $\mathsf{disclose}[o](V_c)$, with $V_c$ the view computed by $c$, for every observer $o\in R_1\cup R_2$: any observer that may see an event in either branch is charged with the condition, whether or not its entries in $\Delta_1$ and $\Delta_2$ differ.\quad\Revised
 
+\noindent Function application is not covered here; it composes by substituting argument views for parameters, and is left to \cref{op:modular}.
+
 Observations are ordered, labelled traces. An omitted event is itself an observation, a distinct \emph{absent} symbol, for every observer that could have received it, and termination is an explicit event; their observers belong to $R$. If stopping can suppress later messages, the continuation is analysed under the branch condition as well. Every expression retains its labelled value function until its result is consumed: two constants induce the same one-cell partition while carrying different labels. A conditional selects its branch result pointwise, including when its branches have effects. Identification up to partition equality (\cref{def:equiv}) applies only to disclosure summaries.
 
-\begin{conjecture}[Effect soundness, revised]\label{conj:effects}
-For a first-order language with finite types, sequencing, conditionals and \code{send}, with observations taken as ordered labelled traces that include omissions and termination, if $\vdash e:\tau\,!\,(\Delta,R)$ then for every observer $o$ the transcript of $o$ under every execution of $e$ is below $\Delta(o)$ joined with the observer's baseline.\quad\Conj\ \Revised
-\end{conjecture}
+\begin{theorem}[Effect soundness]\label{thm:effects}
+For a first-order language with finite types, sequencing, conditionals and \code{send}, with observations taken as ordered labelled traces that include omissions and termination, if $\Gamma\vdash e:\tau\,!\,(\Delta,R)$ for a fixed $\Gamma$ then for every observer $o$ the transcript of $o$ under every execution of $e$ is below $\Delta(o)$; joining any baseline only coarsens this.\quad\Raspel\ \Proved\ \Revised
+\end{theorem}
+\begin{proof}
+Make the trace precise: index the events addressed to $o$ by the syntactic releases in pre-order. A position carries its delivered value, or the \emph{absent} symbol when it does not run, and a final termination event closes the sequence, whose length does not depend on the world. The trace of a conditional concatenates the condition's trace with the taken branch's, filling the untaken branch's slots with absent symbols. This is the prose above as a definition. Recipient coverage holds by induction on $R$: a \code{send} to $o'$ adds only $o'$ to $R$ (SEND), and sequencing and branching take unions (SEQ, IF), so a position addressed to $o$ exists only when $o\in R$. The induction below establishes that the transcript of every subterm is below its own $\Delta_s(o)$; since each rule's conclusion $\Delta$ dominates its premises, every subterm's transcript is below the fixed top-level $\Delta(o)$. Joining a baseline only coarsens.
 
-\noindent We expect the revised conjecture to hold for the fragment named, by induction on typing derivations with a case split on the guard. It is not proved: a proof needs a formal trace semantics and an induction that covers recipient coverage and transcript refinement for every rule, including sequencing, conditional returns and termination.
+Induct on the derivation. A pure expression emits nothing and has summary $\bot$. For \code{send} to $o'$, the payload view is a factor of $\Delta'(o')$ by \cref{lem:factor} and the earlier transcript is below $\Delta(o')\preceq\Delta'(o')$, so the pair is below $\Delta'(o')$; for $o\ne o'$ both the transcript and the summary are unchanged. For sequencing, $\Delta(o)$ dominates each factor, and a concatenation of two functions of one view is a function of it. For the conditional, the condition's transcript is below $\Delta_0(o)$ by induction. If $o\in R_1\cup R_2$ the revised rule puts $V_c$ in $\Delta(o)$, which determines the branch; if not, no event of either branch reaches $o$ and its contribution is constant. The taken branch is below $\Delta_i(o)$ by induction, and the untaken branch contributes absent symbols only, which the branch index fixes. Termination is constant: the fragment has no recursion or stopping, so every execution closes with the termination event.
+\end{proof}
+
+\begin{corollary}\label{cor:effects-check}
+Under the assumptions of \cref{thm:effects}, fix a declared scope $Q$ with baseline $B_Q$ and let $X_Q$ be its cumulative history in an execution. Then $U_Q=B_Q\vee\Delta(o)$ for $o\in Q$ (with $\Delta$ joined over the members of a coalition) satisfies $B_Q\preceq X_Q\preceq U_Q$. Hence every clause of \eqref{eq:safe} that holds for $U_Q$ holds for $X_Q$ by \cref{prop:coarsen}.\quad\Raspel\ \Proved
+\end{corollary}
+\begin{proof}
+The history is the baseline joined with the releases. Each release is a factor of $\Delta(o)$ by \cref{thm:effects}, and a coalition history joins its members' histories, so $X_Q\preceq B_Q\vee\bigvee_{i\in Q}\Delta(i)$; here $\bigvee_{i\in Q}B_i=B_Q$ as in \cref{thm:safety}. The baseline is included on both sides, and \cref{prop:coarsen} applies with the same declared measure.
+\end{proof}
+
+\noindent A finite check over twenty-four worlds (Bool, Int and Text inputs, effectful conditions, every program to depth one over a fixed expression alphabet, in both trace conventions, a reduced alphabet to depth two, and random programs to depth four) validates the rules against the concrete traces, checking the transcript is below $\Delta(o)$ directly. It also refutes five deliberately weakened variants of the IF rule, so its silence on the revised rule is not vacuous. The script is \code{effect\_check.py} in the repository.
 
 \begin{remark}[The first IF rule was unsound]\label{rem:ifcounter}
-\False\quad The rule in the first issue of this edition added the condition only for observers whose entries in $\Delta_1$ and $\Delta_2$ differ, and the soundness conjecture was first stated for that rule. The original soundness conjecture was false under that rule. Take $\Omega=\{\mathit{false},\mathit{true}\}$, a Boolean input $s$, the constant baseline $\bot$ and the program \code{if s then send o "A" else send o "B"}. A constant payload induces the one-cell partition, so SEND gives $\Delta_1(o)=\Delta_2(o)=\bot$; the entries agree, $\Delta_c$ is empty, evaluating $s$ discloses nothing, and the rule predicts $m(\bot\mid\bot)=1$, zero bits. The transcript is \code{"A"} exactly when $s$ holds, so its partition is the identity: $m=2$, one bit, and $o$ learns $s$. Partitions forget labels, so two branches can induce the same partition and still be told apart. The revised rule charges the condition to every observer that may see an event in either branch. The repository's later front end keeps value labels for pure expressions and treats the presence of a constant release as observable (design notes 01 and 04).
+\False\quad The rule in the first issue of this edition added the condition only for observers whose entries in $\Delta_1$ and $\Delta_2$ differ, and the soundness conjecture was first stated for that rule. The original soundness conjecture was false under that rule. Take $\Omega=\{\mathit{false},\mathit{true}\}$, a Boolean input $s$, the constant baseline $\bot$ and the program \code{if s then send o "A" else send o "B"}. A constant payload induces the one-cell partition, so SEND gives $\Delta_1(o)=\Delta_2(o)=\bot$; the entries agree, $\Delta_c$ is empty, evaluating $s$ discloses nothing, and the rule predicts $m(\bot\mid\bot)=1$, zero bits. Under the position-indexed convention the first slot carries \code{"A"} and the second the absent symbol when $s$ holds, and the first the absent symbol and the second \code{"B"} when it does not. The two transcripts differ, so the partition is the identity: $m=2$, one bit, and $o$ learns $s$. Partitions forget labels, so two branches can induce the same partition and still be told apart. The revised rule charges the condition to every observer that may see an event in either branch. The repository's later front end keeps value labels for pure expressions and treats the presence of a constant release as observable (design notes 01 and 04).
 \end{remark}
 
 \subsection{Observers as types, budgets as capabilities}
@@ -1058,12 +1072,12 @@ Bound the disclosure to every coalition up to a given size without declaring eac
 Model protocols that publish only successes, where the absence of a release is itself observable.\quad\Open
 \end{openproblem}
 
-\noindent \Cref{conj:effects} and \cref{op:modular} belong to this list.
+\noindent \Cref{op:modular} belongs to this list.
 
 % ================================================================== 21
 \section{Future work}\label{sec:future}
 
-Two questions remain open. Can a function contract summarize the distinctions made by a callee precisely enough for separate compilation? Can a proof of the revised branch rule be carried through to executable traces, including which releases never occur? A mechanization of \cref{thm:branching,thm:replay,thm:pooling,thm:product,thm:safety} would provide a foundation for checking such a correspondence.
+One question remains open. Can a function contract summarize the distinctions made by a callee precisely enough for separate compilation? The revised branch rule is proved for the named fragment (\cref{thm:effects}), with a finite check alongside the argument. A mechanization of \cref{thm:branching,thm:replay,thm:pooling,thm:product,thm:safety,thm:effects} would provide a foundation for checking such a correspondence.
 
 \paragraph{Conclusion} The algebra and the probabilistic measures Raspel uses have long antecedents. What this work adds is a single persistent transition that combines them per observer and per coalition, with exact decisions, a replay theorem, a state lower bound and a safety invariant, and an executable checker that makes every example in this paper reproducible. Turning it into a general-purpose language is a question of inferring sound summaries, and \cref{prop:coarsen} says exactly what such summaries must satisfy.
 
@@ -1141,13 +1155,13 @@ observer reader budget 1
 
 \section{Review of the 0.3 text}\label{app:review}
 
-While preparing this edition we checked every derivation in the 0.3 note against the implementation and recomputed every number in it. We found no error in a theorem or proof. We found notation collisions (\cref{app:crosswalk}), two implicit hypotheses now stated explicitly (lift ceilings $r\ge1$ in \cref{thm:safety}; a world-independent schedule in \cref{as:schedule}, sharpened by \cref{rem:verdict}), one attribution refinement (the name \emph{Bayes vulnerability} is later than \citet{smith2009foundations}; we add \citet{alvim2020science}), and repository issues outside the mathematics. The full list is in \code{MATH-REVIEW.md}. Engineering review of this edition later found that \cref{conj:effects} was false as first stated; see \cref{app:revision}.
+While preparing this edition we checked every derivation in the 0.3 note against the implementation and recomputed every number in it. We found no error in a theorem or proof. We found notation collisions (\cref{app:crosswalk}), two implicit hypotheses now stated explicitly (lift ceilings $r\ge1$ in \cref{thm:safety}; a world-independent schedule in \cref{as:schedule}, sharpened by \cref{rem:verdict}), one attribution refinement (the name \emph{Bayes vulnerability} is later than \citet{smith2009foundations}; we add \citet{alvim2020science}), and repository issues outside the mathematics. The full list is in \code{MATH-REVIEW.md}. Engineering review of this edition later found that \cref{thm:effects} was false as first stated; see \cref{app:revision}.
 
 \section{Revision 1}\label{app:revision}
 
-Engineering review of this edition, with an independent second reading, found one false claim and several imprecise statements. Each is corrected in place. The revised effect conjecture and the counterexample to its original formulation carry their own status markers.
+Engineering review of this edition, with an independent second reading, found one false claim and several imprecise statements. Each is corrected in place. The revised effect rule and the counterexample to its original formulation carry their own status markers.
 \begin{itemize}
-\item \Cref{conj:effects}, as first stated, was false: its IF rule ignored labels and recipients (\cref{rem:ifcounter}). The rule and the conjecture are revised. The revised conjecture is not proved.
+\item \Cref{thm:effects}, as first stated, was false: its IF rule ignored labels and recipients (\cref{rem:ifcounter}). The rule and the statement are revised. The revised rule is proved in \cref{thm:effects} and validated by a finite check.
 \item \Cref{as:schedule} now requires a world-independent schedule, and \cref{rem:verdict} gives the counterexample that motivates it.
 \item \Cref{prop:coarsen} states its hypotheses (a common baseline included in both views, the same domain and measure) and no longer appears to cover adaptive requests.
 \item The assumptions of \cref{sec:threat} are no longer said to be necessary for every theorem.

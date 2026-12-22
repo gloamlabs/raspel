@@ -188,7 +188,7 @@ Start with the [online guides](https://raspel.org/docs/) or run a [use case](doc
 
 ## Whitepaper
 
-[**A Computational Theory of Information Disclosure**](paper/whitepaper/raspel.pdf) · Edition 0.3, revision 2 · 38 pages
+[**A Computational Theory of Information Disclosure**](paper/whitepaper/raspel.pdf) · Edition 0.3, revision 2 · 39 pages
 
 The paper derives the disclosure budget, explains what a checker must remember across runs, and shows how pooling observations changes what recipients can infer. Appendix E works through Reserve, including the two checks above and the commands to reproduce the decision.
 
