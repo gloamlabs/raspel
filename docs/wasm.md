@@ -66,13 +66,15 @@ evaluate(i64 …) -> (present₀, payload₀, …, presentₙ₋₁, payloadₙ�
 | Raspel value | Guest representation | Preserved operations |
 | --- | --- | --- |
 | `Bool` | 0 or 1 | Boolean logic, equality, selection |
-| `Int` | Signed 64-bit integer or order code | Signed comparisons, equality, selection |
+| `Int` | Signed 64-bit integer, optionally order-coded on arithmetic-free graphs | Signed comparisons, equality, selection, checked-domain arithmetic |
 | `Text` | Invocation-local integer ID | Equality, selection |
 | Absent slot | 0 followed by encoded typed padding | Recipient sees `absent` |
 
 The host interns live text literals first, then live text inputs in register order. Equal strings share an ID and unequal strings have different IDs. The function gets no text bytes or pointers. IDs expose equality to the evaluator and provide no confidentiality against the host.
 
-**Large integer literals.** When the ordinary module exceeds 8 KiB, the compiler also tries [order codes](../compiler/src/eval/wasm/order.rs). It keeps the shorter module. The current integer fragment can compare values and select between them. Every live integer therefore comes from a literal or an input. Any strictly increasing encoding on those values preserves every decision. For an integer output the host encodes the expected Rust value and requires the guest word to match it exactly. The host also checks the code for zero on an absent integer slot. It writes the original integer to the recipient’s mailbox only when the slot is present.
+**Arithmetic.** The [machine proof](private-arithmetic.md#machine-execution-and-overflow) establishes that each arithmetic result fits a signed word. The guest uses `i64.add`, `i64.sub` and `i64.mul` on exact words. A division uses the original numerator twice, so it gets a local. The guest subtracts one from `i64.div_s` exactly when `i64.rem_s` is negative. The divisor is always a positive literal. Any guest disagreement with checked Rust prevents delivery.
+
+**Large integer literals.** When the arithmetic-free module exceeds 8 KiB, the compiler also tries [order codes](../compiler/src/eval/wasm/order.rs). It keeps the shorter module. This optimization applies only to comparisons and selections. Every live integer therefore comes from a literal or an input. Any strictly increasing encoding on those values preserves every decision. For an integer output the host encodes the expected Rust value and requires the guest word to match it exactly. The host also checks the code for zero on an absent integer slot. It writes the original integer to the recipient’s mailbox only when the slot is present.
 
 Let $m$ be the number of live integer inputs. Sort the distinct live literals. Literal $i$, counting from zero, gets code $i(m+1)+m$. An argument equal to a literal uses its code. Any other argument has $i$ literals strictly below it and rank $j$ among the distinct integer inputs, and gets code $i(m+1)+j$. Since $0 \le j < m$, even a gap containing every input has room to preserve signed order and ties. The code calculation uses indices, so it never subtracts signed input values. The module and all literal codes are fixed before the private inputs are read for evaluation.
 

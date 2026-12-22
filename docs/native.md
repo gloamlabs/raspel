@@ -4,6 +4,8 @@
 
 A policy says which distinctions an observer may learn. It can also suggest cheaper ways to compute a program's answers. An optimization must preserve the actual answers, including their order and their absence.
 
+For [private arithmetic](private-arithmetic.md#machine-execution-and-overflow), the compiler checks the range of every eager intermediate before rewriting or generating code. Both the native executable and the LLVM object round division down.
+
 ## 1. From a policy to a native function
 
 The [auction program](../examples/native/clearance.ras) routes a bid through a private threshold.

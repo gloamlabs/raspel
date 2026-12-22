@@ -1,7 +1,7 @@
 //! The only external adapter. Route binding is a trusted host action.
 //! A durable reservation is terminal on recovery, including after a crash.
 use super::{frame, invalid, Mail, Operation, Reader, Result, State};
-use crate::{parser, policy::Policy, Release};
+use crate::{parser_mode, policy::Policy, Release};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
@@ -199,7 +199,7 @@ fn encode(slot: &Release, mail: &Mail) -> Result<u8> {
 pub(super) fn validate_receipts(routes: &Routes, ops: &[Operation]) -> Result<()> {
     let mut remaining: BTreeMap<_, _> = routes.iter().map(|(n, e)| (n, e.limit)).collect();
     for op in ops {
-        let program = parser(&op.source)?.program()?;
+        let program = parser_mode(&op.source, true)?.program()?;
         let slot = program.releases.iter().find(|s| s.emit);
         match (&op.receipt, &op.mail, slot) {
             (Some(receipt), Some(mail), Some(slot)) if slot.via.as_ref() == Some(&receipt.name) => {
@@ -351,7 +351,7 @@ mod tests {
                 mail: Some(Mail::from([("o".into(), "true\n".into())])),
                 receipt: None,
             };
-            let slot = parser(SOURCE)
+            let slot = parser_mode(SOURCE, true)
                 .unwrap()
                 .program()
                 .unwrap()

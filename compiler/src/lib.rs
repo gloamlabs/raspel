@@ -111,6 +111,10 @@ struct Inst {
 }
 
 impl Inst {
+    fn arithmetic(&self) -> bool {
+        matches!(self.op.as_str(), "+" | "-" | "*" | "/")
+    }
+
     // Orient order tests consistently without negating them or shifting
     // a boundary. These identities hold at ties and both integer limits.
     fn ordered_operands(&self) -> Option<(&'static str, [usize; 2])> {
@@ -177,6 +181,10 @@ struct Program {
 }
 
 impl Program {
+    fn has_arithmetic(&self) -> bool {
+        self.code.iter().any(Inst::arithmetic)
+    }
+
     // First register with the same typed expression in a dependency-closed
     // slice. Dead definitions retain their own IDs and cannot become roots.
     fn value_numbers(&self, live: impl Fn(usize) -> bool) -> Vec<usize> {
@@ -220,7 +228,7 @@ impl Program {
 }
 
 struct Parser {
-    math_int: bool,
+    arithmetic: bool,
     tokens: Vec<Token>,
     pos: usize,
     funcs: HashMap<String, Function>,
@@ -303,7 +311,7 @@ impl Parser {
                 require(&t, v.ty, Ty::Bool)?;
                 b.emit(line, Ty::Bool, "!", vec![v.id])
             }
-            "-" if self.math_int => {
+            "-" if self.arithmetic => {
                 let digit = self.take();
                 let value = format!("-{}", digit.text)
                     .parse::<i64>()
@@ -344,7 +352,9 @@ impl Parser {
                     }
                 }
                 self.expect(")")?;
-                if self.math_int && matches!(name, "min" | "max") && !self.funcs.contains_key(name)
+                if self.arithmetic
+                    && matches!(name, "min" | "max")
+                    && !self.funcs.contains_key(name)
                 {
                     let [(_, x), (_, y)] = actual.as_slice() else {
                         return Err(t.error("min and max require two integers"));
@@ -416,8 +426,10 @@ impl Parser {
                 break;
             }
             let op = self.take();
-            if prec >= 5 && !self.math_int {
-                return Err(op.error("private arithmetic requires --math-int analysis"));
+            if prec >= 5 && !self.arithmetic {
+                return Err(
+                    op.error("private arithmetic requires a fixed-input policy checker or runtime")
+                );
             }
             let right = self.expr(b, prec + 1, depth + 1)?;
             let needed = match prec {
@@ -603,9 +615,9 @@ fn parser(source: &str) -> Result<Parser> {
     parser_mode(source, false)
 }
 
-fn parser_mode(source: &str, math_int: bool) -> Result<Parser> {
+fn parser_mode(source: &str, arithmetic: bool) -> Result<Parser> {
     Ok(Parser {
-        math_int,
+        arithmetic,
         tokens: lex(source)?,
         pos: 0,
         funcs: HashMap::new(),
@@ -743,12 +755,16 @@ fn driver(args: &[String]) -> Result<bool> {
         _ => return Err(USAGE.into()),
     };
     let source = read(src)?;
-    let step = parser_mode(&source, unbounded)
+    let arithmetic = !matches!(
+        output,
+        Some((_, native::Target::Sbpf | native::Target::Evm, _))
+    );
+    let step = parser_mode(&source, arithmetic)
         .and_then(Parser::program)
         .map_err(|e| diagnostic(src, &source, e))?;
     let rules = read(policy)?;
     let (mut program, mut contract) =
-        policy::parse_mode(&rules, unbounded).map_err(|e| diagnostic(policy, &rules, e))?;
+        policy::parse_mode(&rules, arithmetic).map_err(|e| diagnostic(policy, &rules, e))?;
     contract
         .link(&mut program, step)
         .map_err(|e| format!("{src}:{e}"))?;

@@ -135,7 +135,8 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
     let plain = module(program, &numbers, &uses, None)?;
     // Large immediates can dominate the fuel for lazy translation.
     // Compare actual module sizes before selecting a representation.
-    if plain.bytes.len() > ORDER_THRESHOLD {
+    // An order-preserving rank code cannot preserve addition or scaling.
+    if plain.bytes.len() > ORDER_THRESHOLD && !program.has_arithmetic() {
         if let Some(order) = Order::from_slice(program, &uses)? {
             let compact = module(program, &numbers, &uses, Some(order))?;
             if compact.bytes.len() < plain.bytes.len() {
@@ -155,6 +156,14 @@ fn module<'a>(
     let mut locals = vec![None; uses.len()];
     let mut args = vec![];
     let mut shared = vec![];
+    // Floor division needs the original numerator for the remainder.
+    // Materialize it once, including when it is itself a division.
+    let mut dividend = vec![false; uses.len()];
+    for (id, inst) in program.code.iter().enumerate() {
+        if uses[id] != 0 && inst.op == "/" {
+            dividend[numbers[inst.args[0]]] = true;
+        }
+    }
     let mut atoms = Atoms {
         order,
         ..Atoms::default()
@@ -178,7 +187,7 @@ fn module<'a>(
                 Ty::Text => atoms.intern(&raw[1..raw.len() - 1]) < 64,
                 Ty::Int => raw.parse::<i64>().is_ok_and(|n| (-64..64).contains(&n)),
             });
-        if uses[id] > 1 && !small {
+        if dividend[id] || (uses[id] > 1 && !small) {
             shared.push(id);
         }
     }
@@ -442,9 +451,28 @@ fn emit(
             });
         } else if inst.op == "select" {
             body.instruction(&I::Select);
+        } else if inst.op == "/" {
+            let numerator = locals[numbers[inst.args[0]]].ok_or("missing Wasm dividend")?;
+            let divisor = program.code[inst.args[1]]
+                .op
+                .strip_prefix("const ")
+                .and_then(|raw| raw.parse::<i64>().ok())
+                .filter(|&n| n > 0)
+                .ok_or("invalid Wasm divisor")?;
+            body.instruction(&I::I64DivS);
+            body.instruction(&I::LocalGet(numerator));
+            body.instruction(&I::I64Const(divisor));
+            body.instruction(&I::I64RemS);
+            body.instruction(&I::I64Const(0));
+            body.instruction(&I::I64LtS);
+            body.instruction(&I::I64ExtendI32U);
+            body.instruction(&I::I64Sub);
         } else {
             let op = match reversed.get(&id).copied().unwrap_or(&inst.op) {
                 "!" => I::I64Eqz,
+                "+" => I::I64Add,
+                "-" => I::I64Sub,
+                "*" => I::I64Mul,
                 op => comparison(op)?,
             };
             body.instruction(&op);
@@ -502,6 +530,11 @@ fn audit(bytes: &[u8]) -> Result<()> {
                         | Op::Select
                         | Op::I32WrapI64
                         | Op::I64ExtendI32U
+                        | Op::I64Add
+                        | Op::I64Sub
+                        | Op::I64Mul
+                        | Op::I64DivS
+                        | Op::I64RemS
                         | Op::I64Eqz
                         | Op::I64Eq
                         | Op::I64Ne
@@ -622,6 +655,22 @@ fn compare(
 mod tests {
     use super::*;
     use crate::{parser, policy};
+
+    #[test]
+    fn arithmetic_keeps_exact_words_in_large_modules() {
+        let mut src = String::from("input x: Int; let y = x / 3; reveal y to r; reveal true");
+        for i in 0..800 {
+            src.push_str(&format!(" && y < {}", i64::MAX - i));
+        }
+        src.push_str(" to r;");
+        let graph = crate::parser_mode(&src, true).unwrap().program().unwrap();
+        let plan = lower(&graph).unwrap();
+        assert!(plan.bytes.len() > ORDER_THRESHOLD && plan.atoms.order.is_none());
+        let mut out = vec![Val::I64(0); 4];
+        invoke(&plan.bytes, &[Val::I64(i64::MIN)], &mut out, plan.fuel).unwrap();
+        assert_eq!(out[1].i64(), Some(i64::MIN.div_euclid(3)));
+        assert_eq!(out[3].i64(), Some(1));
+    }
 
     #[test]
     fn closed_module_uses_only_live_inputs_and_no_text_bytes() {

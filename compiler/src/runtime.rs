@@ -177,7 +177,7 @@ impl State {
         let rules = r.text()?;
         let inputs = r.text()?;
         let routes = if external {
-            effects::decode(&mut r, &policy::parse(&rules)?.1)?
+            effects::decode(&mut r, &policy::parse_mode(&rules, true)?.1)?
         } else {
             Routes::new()
         };
@@ -185,13 +185,13 @@ impl State {
         // Version 1 predates capabilities. Only pure legacy policies
         // can use those snapshots, never a grant-bearing policy.
         if version == LEGACY {
-            if policy::parse(&rules)?.1.requires_grants() {
+            if policy::parse_mode(&rules, true)?.1.requires_grants() {
                 return Err(invalid());
             }
         } else {
             let n = r.number()?;
             if n > 0 {
-                let (_, contract) = policy::parse(&rules)?;
+                let (_, contract) = policy::parse_mode(&rules, true)?;
                 for _ in 0..n {
                     let name = r.text()?;
                     if !contract.has_capability(&name) || !revoked.insert(name) {
@@ -430,7 +430,9 @@ fn submit(
             .map(|i| state.ops[i].source.as_str())
             .or(source.as_deref())
             .ok_or("unknown operation ID")?;
-        let Some(bound) = grants.bind(&state.rules, src, &state.revoked)? else {
+        let Some(bound) =
+            grants.bind(&state.rules, src, &state.revoked, state.timeline.is_none())?
+        else {
             eprintln!("DENIED | missing, extra or revoked capability");
             return Ok(false);
         };
@@ -561,7 +563,7 @@ fn init(
     bounded: bool,
 ) -> Result<bool> {
     let rules = read(policy_path)?;
-    let (graph, contract) = policy::parse(&rules)?;
+    let (graph, contract) = policy::parse_mode(&rules, edge.is_none())?;
     if strict && !contract.requires_grants() {
         return Err("expected at least one capability in the runtime policy".into());
     }
@@ -571,10 +573,16 @@ fn init(
     // An absolute floor must already hold before the first operation.
     // Check every possible baseline without reading a concrete input.
     if !bounded
-        && (edge.is_some() || contract.scopes.iter().any(|s| !s.minimums.is_empty()))
+        && (graph.has_arithmetic()
+            || edge.is_some()
+            || contract.scopes.iter().any(|s| !s.minimums.is_empty()))
         && !super::symbolic::verify(&graph, &contract, false, false)?
     {
-        eprintln!("DENIED | minimum not met at baseline");
+        if graph.has_arithmetic() {
+            eprintln!("DENIED | baseline arithmetic or disclosure check failed");
+        } else {
+            eprintln!("DENIED | minimum not met at baseline");
+        }
         return Ok(false);
     }
     let timeline = if let Some(edge) = edge {
@@ -718,7 +726,7 @@ pub fn driver(args: &[String]) -> Result<bool> {
     let (lock, mut state) = load(dir)?;
     match (cmd.as_str(), rest) {
         ("revoke", [name]) => {
-            let (_, contract) = policy::parse(&state.rules)?;
+            let (_, contract) = policy::parse_mode(&state.rules, true)?;
             if !contract.has_capability(name) {
                 return Err("expected a declared capability".into());
             }
@@ -736,8 +744,8 @@ pub fn driver(args: &[String]) -> Result<bool> {
                 .iter()
                 .filter(|o| o.mail.is_none() && o.at == generation && o.epoch == state.epoch())
             {
-                let (mut graph, mut contract) = policy::parse(&state.rules)?;
-                contract.link(&mut graph, super::parser(&op.source)?.program()?)?;
+                let (mut graph, mut contract) = policy::parse_mode(&state.rules, true)?;
+                contract.link(&mut graph, super::parser_mode(&op.source, true)?.program()?)?;
                 if capability::uses_revoked(&contract, &state.revoked) {
                     blocked += 1;
                 } else {

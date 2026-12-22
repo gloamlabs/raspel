@@ -33,7 +33,57 @@ An exact total over unrestricted integers has infinitely many possible answers. 
 
 In mathematical mode the parser accepts signed 64-bit literals and evaluates expressions over unbounded integers. Multiplication requires a literal factor on either side. Division requires a positive literal divisor and rounds down, so `-3 / 2` equals `-2`. Multiplication and division bind more tightly than addition and subtraction. All four bind more tightly than comparisons. Binary `min` and `max` expand to conditional choices. The parser checks functions when defined, so a parameter cannot stand in for a required literal.
 
-Use `prove --math-int`, `session init --math-int` or `Integers::Mathematical` for these extensions. They are analysis features. Machine execution, the finite simulator and chain code generation do not accept this extension. A machine backend must first establish its own bounds and overflow semantics.
+Use `prove --math-int`, `session init --math-int` or `Integers::Mathematical` for analysis over unbounded integers. For signed 64-bit execution use ordinary `prove`, `build`, `llvm`, `object`, fixed-input sessions, the fixed-input runtime or `Integers::Machine`. Both modes require explicit authorization for every observation. Temporal transitions, the finite simulator, browser bounded sessions and public chain predicates retain their existing expression subsets.
+
+## Machine execution and overflow
+
+A program that returns a value on most balances and traps on one balance reveals a fact through the trap. Raspel checks whether the program is total on its declared domain **before** evaluating the proposed release. The proof uses the policy and source alone. It receives no actual balances.
+
+The signed machine interval is $I=[-2^{63},2^{63}-1]$. Write $D(x)$ for the trusted policy assumptions, $v_i(x)$ for the exact integer result of arithmetic register $i$, and $A$ for all arithmetic registers needed to evaluate $D$. The machine checker asks Z3 whether either kind of counterexample exists.
+
+$$
+\begin{aligned}
+&\exists x\in I^n,\;\exists i\in A:\quad v_i(x)\notin I \\
+&\exists x\in I^n,\;D(x)\land\exists i\notin A:\quad v_i(x)\notin I
+\end{aligned}
+$$
+
+Here $i$ ranges only over arithmetic registers. Boolean and text inputs retain their normal domains. The first check means that validation itself must be safe on every signed input. An assumption like `x + 1 < 8` fails even if another assumption bounds `x`. Write a direct bound such as `x < 7` instead. The second check covers the rest of the linked graph, including permissions, unused bindings, both arms of a conditional and payloads of disabled releases. This matches eager evaluation and deliberately rejects some programs a lazy evaluator could execute.
+
+The [range checker](../compiler/src/symbolic/machine.rs) encodes the calculations as mathematical integers. A satisfiable query denies the program. A timeout, unavailable solver or invalid reply stops admission. Only after establishing the bounds can the usual checks for a nonempty domain, authority, transcript budget, preservation and minimum support authorize the release. Equality to a previous answer cannot discharge the range obligation.
+
+For example, `(x + 1) - 1` always equals `x` over the integers. A signed implementation could overflow at the first addition. The machine checker rejects it for unrestricted signed inputs, even when the actual input is zero or the observer already knows `x`. Adding `assume x < 9223372036854775807;` makes both intermediates safe.
+
+### Agreement between backends
+
+Proceed in register order. Inputs are validated signed words. Constants fit by construction. If the operand words denote their mathematical values, the range proof makes the low 64 bits of each sum, difference and product their exact signed result. Division has a positive literal divisor. Neither a zero divisor nor the signed minimum divided by minus one can arise.
+
+For a dividend $a$ and divisor $b>0$, let $q$ and $r$ be the signed quotient and remainder with truncation toward zero. Raspel computes $q-[r<0]$. The adjustment can only take place when $b>1$, so it cannot underflow. Thus `-7 / 3` yields `-3` on every path.
+
+| Execution path | Enforcement |
+| --- | --- |
+| Rust runtime and generated executable | Checked signed operations and Euclidean division. Evaluation finishes before publication. |
+| LLVM object | Plain integer instructions, signed quotient and remainder correction. The ABI rejects invalid inputs before writing any output words. |
+| Wasm and the isolated macOS worker | Exact signed words, no order compression for arithmetic. The host compares every result and presence bit against checked Rust before committing mail. |
+
+This argument covers arithmetic in the admitted source graph. It assumes a correct compiler, solver, backend and trusted host. It does not claim constant-time execution, protect against a malicious host or certify arbitrary third-party Wasm. A standalone executable checks one program and prints every recipient's output to its caller. Use a trusted runtime for persistent disclosure control.
+
+### Try a fee change
+
+The [fee example](../examples/fees) models a purchase of 5,000 cents. The shop can ask whether the balance covers the purchase after a 100-cent fee or a 101-cent fee. Either answer alone leaves at least two possible balances. Together a yes and a no identify exactly 5,100 cents. The runtime refuses the second program for every legal balance, regardless of the first answer.
+
+```sh
+cargo build --locked --manifest-path compiler/Cargo.toml
+c=compiler/target/debug/raspelc
+p=examples/fees
+wallet=$(mktemp -d)/wallet
+printf '5100\n' | "$c" runtime init --backend wasm "$p/fees.rpl" "$wallet"
+"$c" runtime run "$wallet" first "$p/first.ras"
+"$c" runtime read "$wallet" first shop
+"$c" runtime run "$wallet" second "$p/second.ras"
+```
+
+The read prints `true`. The final command exits with status 1 and leaves the first commitment intact. The local runtime stores plaintext, so use synthetic values.
 
 ## Deciding affine disclosure
 

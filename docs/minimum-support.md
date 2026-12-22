@@ -54,9 +54,9 @@ There is no additive charge for this rule. Two thresholds at 100 and 120 may eac
 
 ### Exact integer intervals
 
-For a target depending on one signed integer, the compiler isolates each integer literal as a singleton and forms open gaps between adjacent literals. It uses 128-bit endpoints and counts, so a full signed 64-bit domain contains exactly $2^{64}$ values.
+When the relevant expressions contain no arithmetic and the target depends on one signed integer, the compiler isolates each integer literal as a singleton and forms open gaps between adjacent literals. It uses 128-bit endpoints and counts, so a full signed 64-bit domain contains exactly $2^{64}$ values.
 
-On any one gap, each current expression is constant or equals the input itself. Prove this by induction. A literal is constant. Comparing the input to any literal is constant on the gap. Boolean combinations are therefore constant, and a conditional picks a fixed branch. A new operator must satisfy this lemma before the interval path accepts it.
+On any one gap, each expression in this fragment is constant or equals the input itself. Prove this by induction. A literal is constant. Comparing the input to any literal is constant on the gap. Boolean combinations are therefore constant, and a conditional picks a fixed branch. A new operator must satisfy this lemma before the interval path accepts it.
 
 The compiler can thus classify a whole gap from its endpoints. It skips illegal intervals, groups the remaining ones by identical views and counts the target values in each group. Constant labels are deduplicated across disjoint intervals. A varying target contributes the whole gap once. Those values cannot overlap any literal or another gap. A varying view exposes a nonliteral input value uniquely, so the minimum is one.
 

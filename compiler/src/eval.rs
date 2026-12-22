@@ -89,6 +89,18 @@ pub(crate) fn eval<'a>(inst: &'a Inst, regs: &[Value<'a>]) -> Result<Value<'a>> 
                 arg(2)
             }
         }
+        "+" | "-" | "*" | "/" => {
+            let (Int(a), Int(b)) = (arg(0), arg(1)) else {
+                return Err("expected integer operands".into());
+            };
+            let value = match inst.op.as_str() {
+                "+" => a.checked_add(b),
+                "-" => a.checked_sub(b),
+                "*" => a.checked_mul(b),
+                _ => a.checked_div_euclid(b),
+            };
+            Int(value.ok_or("input outside the policy domain")?)
+        }
         "!" => Bool(!arg(0).boolean()?),
         "&&" => Bool(arg(0).boolean()? && arg(1).boolean()?),
         "||" => Bool(arg(0).boolean()? || arg(1).boolean()?),

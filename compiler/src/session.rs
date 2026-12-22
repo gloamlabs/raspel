@@ -88,8 +88,7 @@ impl History {
     }
 
     fn check(&self, proposal: Option<&str>, measure: bool) -> Result<(bool, bool)> {
-        Extension::link_mode(
-            self.math_int,
+        Extension::link(
             &self.policy,
             self.retained.iter().map(String::as_str),
             proposal,
@@ -117,18 +116,9 @@ impl Extension {
         retained: impl Iterator<Item = &'a str>,
         proposal: Option<&str>,
     ) -> Result<Self> {
-        Self::link_mode(false, rules, retained, proposal)
-    }
-
-    fn link_mode<'a>(
-        math_int: bool,
-        rules: &str,
-        retained: impl Iterator<Item = &'a str>,
-        proposal: Option<&str>,
-    ) -> Result<Self> {
-        let (mut graph, mut contract) = policy::parse_mode(rules, math_int)?;
+        let (mut graph, mut contract) = policy::parse_mode(rules, true)?;
         for (i, source) in retained.enumerate() {
-            let step = parser_mode(source, math_int)?.program()?;
+            let step = parser_mode(source, true)?.program()?;
             contract
                 .link(&mut graph, step)
                 .map_err(|e| format!("history entry {}: {e}", i + 1))?;
@@ -136,7 +126,7 @@ impl Extension {
         let prior = contract.scopes.iter().map(|s| s.trace.len()).collect();
         let size = (graph.code.len(), graph.releases.len());
         if let Some(source) = proposal {
-            contract.link(&mut graph, parser_mode(source, math_int)?.program()?)?;
+            contract.link(&mut graph, parser_mode(source, true)?.program()?)?;
         }
         Ok(Self {
             graph,
@@ -149,6 +139,10 @@ impl Extension {
     // Only the live mailbox monitor has an admitted prefix bound to fixed
     // inputs. Offline sessions always perform their ordinary recheck.
     pub(super) fn specialize(&self) -> symbolic::HistoryPlan {
+        // Equality to a past answer says nothing about intermediate overflow.
+        if self.graph.has_arithmetic() {
+            return symbolic::HistoryPlan::default();
+        }
         symbolic::history_plan(&self.graph, &self.contract, &self.prior, self.size.1)
     }
 
@@ -164,6 +158,16 @@ impl Extension {
             prior,
             size,
         } = self;
+        // Even a redundant answer can compute an unsafe intermediate.
+        // Prove the eager graph before considering history compaction.
+        if !math_int && graph.has_arithmetic() {
+            if !symbolic::verify(&graph, &contract, false, verbose)? {
+                return Ok((false, false));
+            }
+            let keep = graph.releases.len() > size.1
+                && symbolic::refines_history(&graph, &contract, false, &prior, measure, verbose)?;
+            return Ok((true, keep));
+        }
         let mut keep = false;
         if graph.releases.len() > size.1 {
             keep =
@@ -272,7 +276,7 @@ pub(super) fn preview(args: &[String]) -> Result<bool> {
         return Err(USAGE.into());
     }
     let rules = read(path)?;
-    policy::parse(&rules).map_err(|e| super::diagnostic(path, &rules, e))?;
+    policy::parse_mode(&rules, true).map_err(|e| super::diagnostic(path, &rules, e))?;
     let mut retained = Vec::<String>::new();
     let mut denied = 0;
     for (i, file) in programs.iter().enumerate() {

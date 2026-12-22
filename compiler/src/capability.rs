@@ -1,7 +1,7 @@
 //! An identifier in a .ras file is a request, never a grant. Only the
 //! trusted host supplies the grant set. No Raspel value represents a handle.
 use super::{
-    parser,
+    parser_mode,
     policy::{self, Policy},
     Program, Result,
 };
@@ -31,9 +31,10 @@ impl Grants {
         rules: &str,
         source: &str,
         revoked: &BTreeSet<String>,
+        arithmetic: bool,
     ) -> Result<Option<BoundProgram>> {
-        let (mut graph, mut policy) = policy::parse(rules)?;
-        policy.link(&mut graph, parser(source)?.program()?)?;
+        let (mut graph, mut policy) = policy::parse_mode(rules, arithmetic)?;
+        policy.link(&mut graph, parser_mode(source, arithmetic)?.program()?)?;
         let required: BTreeSet<_> = graph
             .releases
             .iter()
@@ -88,13 +89,19 @@ mod tests {
     fn names_do_not_grant_authority() {
         let empty = Grants::from_args(&[]).unwrap();
         let src = "let leaf = true; reveal leaf to a via leaf when false;";
-        assert!(empty.bind(RULES, src, &BTreeSet::new()).unwrap().is_none());
+        assert!(empty
+            .bind(RULES, src, &BTreeSet::new(), true)
+            .unwrap()
+            .is_none());
         let args = ["--grant".into(), "leaf".into()];
         let grants = Grants::from_args(&args).unwrap();
-        assert!(grants.bind(RULES, src, &BTreeSet::new()).unwrap().is_some());
+        assert!(grants
+            .bind(RULES, src, &BTreeSet::new(), true)
+            .unwrap()
+            .is_some());
         for name in ["family", "sub", "leaf"] {
             let revoked = BTreeSet::from([name.into()]);
-            assert!(grants.bind(RULES, src, &revoked).unwrap().is_none());
+            assert!(grants.bind(RULES, src, &revoked, true).unwrap().is_none());
         }
         assert!(Grants::from_args(&[args.clone(), args].concat()).is_err());
     }
@@ -113,7 +120,10 @@ mod tests {
             "reveal true to a via \"leaf\";",
             "capability forged to a budget 1; reveal false to a via forged;",
         ] {
-            assert!(grants.bind(RULES, src, &BTreeSet::new()).is_err(), "{src}");
+            assert!(
+                grants.bind(RULES, src, &BTreeSet::new(), true).is_err(),
+                "{src}"
+            );
         }
     }
 

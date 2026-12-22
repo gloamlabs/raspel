@@ -63,7 +63,7 @@ impl Checker {
     /// Parse and type-check the policy. Domain satisfiability is checked
     /// during each proof, after linking the candidate.
     pub fn new(rules: &str, integers: Integers) -> Result<Self> {
-        let (graph, contract) = policy::parse_mode(rules, integers == Integers::Mathematical)?;
+        let (graph, contract) = policy::parse_mode(rules, true)?;
         Ok(Self {
             graph,
             contract,
@@ -113,7 +113,7 @@ impl Checker {
     }
 
     fn link(&self, source: &str) -> Result<Self> {
-        let step = parser_mode(source, self.integers == Integers::Mathematical)?.program()?;
+        let step = parser_mode(source, true)?.program()?;
         let mut candidate = self.clone();
         candidate.contract.link(&mut candidate.graph, step)?;
         Ok(candidate)

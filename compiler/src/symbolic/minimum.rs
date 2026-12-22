@@ -40,7 +40,7 @@ impl Problem<'_> {
         Ok(allowed)
     }
 
-    // Machine-mode expressions have no arithmetic. Between consecutive integer literals,
+    // Only use this lemma on an arithmetic-free slice. Between integer literals,
     // every expression is constant or the original input x. Comparisons are
     // constant on each open gap. Isolate each literal as its own singleton.
     // Two endpoints therefore identify both kinds without enumerating x.

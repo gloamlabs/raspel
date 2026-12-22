@@ -27,6 +27,15 @@ fn expr(i: &Inst) -> String {
     match i.op.as_str() {
         "select" => format!("if {} {{ {} }} else {{ {} }}", arg(0), arg(1), arg(2)),
         "!" => format!("!{}", arg(0)),
+        "+" | "-" | "*" | "/" => {
+            let method = match i.op.as_str() {
+                "+" => "checked_add",
+                "-" => "checked_sub",
+                "*" => "checked_mul",
+                _ => "checked_div_euclid",
+            };
+            format!("{}.{method}({}).unwrap_or_else(|| fail())", arg(0), arg(1))
+        }
         op => format!("{} {op} {}", arg(0), arg(1)),
     }
 }

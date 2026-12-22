@@ -354,6 +354,30 @@ fn emit(
                 writeln!(ir, "  %r{r} = {op} i64 %r{a}, %r{}", arg(1)).unwrap();
             }
             "select" => choices.emit(ir, r, a),
+            "+" | "-" | "*" => {
+                // All admitted intermediates fit. Do not attach nsw: input
+                // validation may still reject a caller outside the policy.
+                let op = match inst.op.as_str() {
+                    "+" => "add",
+                    "-" => "sub",
+                    _ => "mul",
+                };
+                writeln!(ir, "  %r{r} = {op} i64 %r{a}, %r{}", arg(1)).unwrap();
+            }
+            "/" => {
+                // The divisor is a positive literal. LLVM truncates toward
+                // zero, so subtract one exactly for a negative remainder.
+                let b = arg(1);
+                writeln!(
+                    ir,
+                    "  %div{r} = sdiv i64 %r{a}, %r{b}
+  %rem{r} = srem i64 %r{a}, %r{b}
+  %neg{r} = icmp slt i64 %rem{r}, 0
+  %adjust{r} = zext i1 %neg{r} to i64
+  %r{r} = sub i64 %div{r}, %adjust{r}"
+                )
+                .unwrap();
+            }
             op => {
                 let pred = match op {
                     "==" => "eq",

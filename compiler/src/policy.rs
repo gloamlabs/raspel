@@ -178,12 +178,12 @@ pub fn parse(source: &str) -> Result<(Program, Policy)> {
     parse_mode(source, false)
 }
 
-pub fn parse_mode(source: &str, math_int: bool) -> Result<(Program, Policy)> {
+pub fn parse_mode(source: &str, arithmetic: bool) -> Result<(Program, Policy)> {
     let mut graph = Program {
         code: vec![],
         releases: vec![],
     };
-    let policy = append_mode(source, &mut graph, math_int)?;
+    let policy = append_mode(source, &mut graph, arithmetic)?;
     Ok((graph, policy))
 }
 
@@ -192,8 +192,8 @@ pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
     append_mode(source, graph, false)
 }
 
-fn append_mode(source: &str, graph: &mut Program, math_int: bool) -> Result<Policy> {
-    let mut p = parser_mode(source, math_int)?;
+fn append_mode(source: &str, graph: &mut Program, arithmetic: bool) -> Result<Policy> {
+    let mut p = parser_mode(source, arithmetic)?;
     let mut policy = Policy::default();
     let mut b = Block {
         code: std::mem::take(&mut graph.code),
@@ -272,7 +272,7 @@ fn append_mode(source: &str, graph: &mut Program, math_int: bool) -> Result<Poli
                 }
                 p.expect("budget")?;
                 let k = p.take();
-                let unlimited = math_int && k.text == "unlimited";
+                let unlimited = arithmetic && k.text == "unlimited";
                 let budget = if unlimited {
                     0
                 } else {

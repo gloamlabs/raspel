@@ -89,9 +89,9 @@ fn every_finite_cap_excludes_new_unbounded_affine_information() {
 
 #[test]
 fn syntax_and_domain_errors_never_reach_a_solver() {
-    assert!(Checker::new(RULES, Integers::Machine).is_err());
+    assert!(Checker::new(RULES, Integers::Machine).is_ok());
     let m = Checker::new("input x: Int; observer a budget 2;", Integers::Machine).unwrap();
-    assert!(m.check("input x: Int; reveal x+1 to a;", &offline).is_err());
+    assert!(m.check("input x: Int; reveal x*x to a;", &offline).is_err());
     assert!(m.check_affine("input x: Int; reveal x to a;").is_err());
     for expr in [
         "x*y",

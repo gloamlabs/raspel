@@ -3,6 +3,7 @@
 pub(crate) mod affine;
 #[cfg(test)]
 mod history_tests;
+mod machine;
 mod minimum;
 mod order;
 mod support;
@@ -879,6 +880,9 @@ pub(crate) fn verify_using(
         solver,
         output,
     };
+    if !math_int && !problem.machine_safe()? {
+        return Ok(false);
+    }
     let checks = policy
         .scopes
         .iter()

@@ -432,6 +432,144 @@ class Runtime(unittest.TestCase):
         self.call("read", "repeat", "merchant", code=2)
         self.assertIn("committed=1", self.call("status"))
 
+    def test_machine_ranges_match_arbitrary_precision_oracle(self):
+        import itertools
+        import random
+        rng = random.Random(5844)
+        lo, hi = -(1 << 63), (1 << 63) - 1
+        points = [lo, lo+1, -101, -8, -1, 0, 1, 7, 9, 101, hi-1, hi]
+        inputs = "input x: Int; input y: Int;"
+        for _ in range(256):
+            x, y = rng.choice(points), rng.choice(points)
+            xs = range(max(lo, x-1), min(hi, x+1)+1)
+            ys = range(max(lo, y-1), min(hi, y+1)+1)
+            k = rng.choice([lo, -3, -1, 0, 1, 2, hi])
+            d = rng.choice([1, 2, 5, hi])
+            # Exhaust all legal tuples using Python integers, including
+            # intermediate results that later operations can cancel.
+            safe = True
+            for a, b in itertools.product(xs, ys):
+                delta = a - b
+                product = delta * k
+                quotient = product // d
+                safe &= all(lo <= v <= hi for v in (delta, product, quotient, quotient + b))
+            rules = self.source("domain.rpl", inputs +
+                f" assume x >= {xs.start} && x <= {xs.stop-1} && y >= {ys.start} && y <= {ys.stop-1};"
+                " observer a budget unlimited; allow a x; allow a y;")
+            source = self.source("delta.ras", inputs + f" reveal (x-y)*{k}/{d} + y to a;")
+            result = subprocess.run([self.cli[0], "prove", rules, source], text=True,
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0 if safe else 1, (x, y, k, d, result))
+            if not safe:
+                self.assertIn("overflow", result.stdout)
+
+    def test_machine_arithmetic_boundaries_on_all_backends(self):
+        import ctypes
+        limits = (-(1 << 63), (1 << 63) - 1)
+        policy = self.source("words.rpl", "input x: Int; observer r budget 64; allow r x;")
+        src = self.source("words.ras", """
+            input x: Int;
+            let half = x / 2;
+            reveal half * 2 to r;
+            reveal x - half * 2 to r;
+            reveal x / 3 to r;
+            reveal (x / 3 + 7) / 5 to r;
+            reveal min(x, -1) to r;
+            reveal max(x, 1) to r;
+            reveal -9223372036854775808 / 3 to r;
+            reveal x / 9223372036854775807 to r;
+        """)
+        exe = self.root / "native"
+        obj = self.root / "arithmetic.o"
+        lib = self.root / "arithmetic.so"
+        for cmd, out in [("build", exe), ("object", obj)]:
+            subprocess.run([self.cli[0], cmd, policy, src, "-o", out],
+                           capture_output=True, check=True)
+        subprocess.run(["clang", "-shared", obj, "-o", lib], check=True)
+        evaluate = ctypes.CDLL(str(lib)).raspel_eval
+        word = ctypes.c_int64
+        evaluate.argtypes = [ctypes.POINTER(word), word, ctypes.POINTER(word), word]
+        evaluate.restype = ctypes.c_int32
+        backends = ["rust", "wasm"] + (["wasm-process"] if sys.platform == "darwin" else [])
+        for x in [limits[0], limits[0]+1, -7, -1, 0, 7, limits[1]]:
+            # Independent arbitrary-precision floor division oracle.
+            want = [x//2*2, x%2, x//3, (x//3+7)//5, min(x, -1), max(x, 1),
+                    limits[0]//3, x//limits[1]]
+            out = (word * (2*len(want)))()
+            self.assertEqual(evaluate(ctypes.byref(word(x)), 1, out, len(out)), 0)
+            self.assertEqual(list(out), [w for v in want for w in (1, v)])
+            text = subprocess.check_output([exe], input=f"{x}\n", text=True)
+            self.assertEqual(text, "".join(f"r\t{v}\n" for v in want))
+            for backend in backends:
+                self.d = self.root / f"{backend}-{x}"
+                self.call("init", "--backend", backend, policy, self.d, data=f"{x}\n")
+                self.call("prepare", "calc", src)
+                self.call("commit", "calc", env=self.offline)
+                self.assertEqual(self.call("read", "calc", "r"), "".join(f"{v}\n" for v in want))
+
+        # A caller outside the signed policy domain gets no partial output,
+        # even when the last expression would overflow at that input.
+        limited = self.source("limited.rpl", "input x: Int; assume x<9223372036854775807; "
+                              "observer r budget 64; allow r x;")
+        expr = self.source("limited.ras", "input x: Int; reveal x to r; reveal x+1 to r;")
+        for target, name in [("object", "limited.o"), ("build", "limited")]:
+            subprocess.run([self.cli[0], target, limited, expr, "-o", self.root / name],
+                           check=True, capture_output=True)
+        so = self.root / "limited.so"
+        subprocess.run(["clang", "-shared", self.root / "limited.o", "-o", so], check=True)
+        guarded = ctypes.CDLL(str(so)).raspel_eval
+        guarded.argtypes = evaluate.argtypes
+        guarded.restype = evaluate.restype
+        out = (word * 4)(7, 7, 7, 7)
+        self.assertEqual(guarded(ctypes.byref(word(limits[1])), 1, out, 4), 2)
+        self.assertEqual(list(out), [7]*4)
+        run = subprocess.run([self.root / "limited"], input=f"{limits[1]}\n",
+                             capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout), (2, ""))
+
+    def test_overflow_denial_is_independent_of_private_inputs_and_replay(self):
+        policy = self.source("safe.rpl", "input x: Int; observer r budget 64; allow r x;")
+        seed = self.source("seed.ras", "input x: Int; reveal x to r;")
+        bad = self.source("bad.ras", "input x: Int; reveal (x + 1) - 1 to r;")
+        for target in ["build", "llvm", "object"]:
+            artifact = self.root / target
+            run = subprocess.run([self.cli[0], target, policy, bad, "-o", artifact],
+                                 text=True, capture_output=True)
+            self.assertEqual(run.returncode, 1, run)
+            self.assertIn("overflow", run.stdout)
+            self.assertFalse(artifact.exists())
+        for backend in ["rust", "wasm"]:
+            denials = []
+            for actual in (0, (1 << 63) - 1):
+                self.d = self.root / f"{backend}-{actual}"
+                self.call("init", "--backend", backend, policy, self.d, data=f"{actual}\n")
+                self.call("run", "seed", seed)
+                state = self.d / "state.rruntime"
+                before = state.read_bytes()
+                denials.append(self.call("prepare", "bad", bad, code=1))
+                extra = ["--specialize-known"] if backend == "rust" else []
+                self.call("run", "another", bad, *extra, code=1)
+                self.call("read", "bad", "r", code=2)
+                self.assertEqual(state.read_bytes(), before)
+            self.assertEqual(denials[0], denials[1])
+        bad_policy = self.source("circular.rpl",
+            "input x: Int; assume x+1 < 100; observer r budget 0;")
+        self.d = self.root / "invalid"
+        self.call("init", bad_policy, self.d, data="1\n", code=1)
+        self.assertFalse(self.d.exists())
+
+    def test_arithmetic_aggregate_history_stays_private(self):
+        example = ROOT / "examples/fees"
+        for backend in ["rust", "wasm"]:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, example / "fees.rpl", self.d, data="5100\n")
+            self.call("run", "first", example / "first.ras")
+            self.assertEqual(self.call("read", "first", "shop"), "true\n")
+            snapshot = self.d / "state.rruntime"
+            before = snapshot.read_bytes()
+            self.call("run", "second", example / "second.ras", code=1)
+            self.assertEqual(snapshot.read_bytes(), before)
+
     def test_wasm_branch_constants_are_observable(self):
         # Each branch has a constant payload. Their labels still differ.
         policy = self.source("branches.rpl", "input secret: Bool; observer r budget 0;")
