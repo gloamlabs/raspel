@@ -1,11 +1,13 @@
-//! Client-side admission against an independently administered, linearizable
-//! witness. Only the witness's durable compare-and-set authorizes a release.
+//! Admission against one witness, a pair, or a fixed Byzantine quorum.
+//! Each correct witness supplies a durable, linearizable compare-and-set.
 //! The Rust host pins the verifier, scope, inputs, credentials and witness.
 //! See README.md for limitations, particularly whole-witness rollback.
 #![forbid(unsafe_code)]
 
+mod quorum;
 mod sqlite;
 mod wire;
+pub use quorum::{QuorumHistory, MAX_QUORUM_SNAPSHOT};
 pub use sqlite::Sqlite;
 pub use wire::{serve, Channel};
 
@@ -34,6 +36,8 @@ pub enum Error {
     Conflict,
     /// Missing head. Admission never falls back to enrollment.
     Missing,
+    /// Insufficient distinct valid responses. No execution is authorized.
+    NoQuorum,
     /// Independent witnesses do not agree. Never select one copy.
     Diverged,
     /// Unauthenticated, malformed, or mismatched state.
@@ -135,6 +139,9 @@ impl Credentials {
         data
     }
     fn seal(&self, revision: u64, frame: &[u8], peer: Option<&Credentials>) -> Result<Record> {
+        self.seal_bound(revision, frame, &self.aad(revision, peer))
+    }
+    fn seal_bound(&self, revision: u64, frame: &[u8], binding: &[u8]) -> Result<Record> {
         if frame.len() > MAX_SNAPSHOT {
             return Err(Error::Invalid);
         }
@@ -148,24 +155,24 @@ impl Credentials {
         data[4..4 + frame.len()].copy_from_slice(frame);
         let tag = self
             .cipher()
-            .encrypt_in_place_detached(
-                XNonce::from_slice(&head.nonce),
-                &self.aad(revision, peer),
-                &mut data,
-            )
+            .encrypt_in_place_detached(XNonce::from_slice(&head.nonce), binding, &mut data)
             .map_err(|_| Error::Unavailable)?;
         let mut sealed = std::mem::take(&mut *data);
         sealed.extend_from_slice(&tag);
         Ok(Record { head, sealed })
     }
     fn open(&self, record: Record, peer: Option<&Credentials>) -> Result<Zeroizing<Vec<u8>>> {
+        let binding = self.aad(record.head.revision, peer);
+        self.open_bound(record, &binding)
+    }
+    fn open_bound(&self, record: Record, binding: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         record.validate()?;
         let mut data = Zeroizing::new(record.sealed);
         let (ciphertext, tag) = data.split_at_mut(PLAIN);
         self.cipher()
             .decrypt_in_place_detached(
                 XNonce::from_slice(&record.head.nonce),
-                &self.aad(record.head.revision, peer),
+                binding,
                 ciphertext,
                 chacha20poly1305::Tag::from_slice(tag),
             )

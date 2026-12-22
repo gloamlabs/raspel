@@ -1,0 +1,88 @@
+# Disclosure quorums
+
+A wallet asks whether 5,000 remains after paying a fee of 100. A later request changes the fee to 101. Each question is individually safe under the [example policy](../examples/fees/fees.rpl). Together, a yes and a no reveal that the balance is exactly 5,100. A device failure between the questions must never erase the first answer.
+
+`QuorumHistory` orders **permission to disclose** across trusted clients. Each client verifies the candidate and computes its cumulative disclosure locally. Independent witnesses store randomized ciphertexts and apply conditional updates. They never execute the private program or vote on its meaning.
+
+This is an experimental, permissioned protocol for fixed inputs. It has no public ledger, transferable quorum certificate, membership changes or guarantee against a compromised client. The safety argument below is informal. This implementation has not had an independent audit.
+
+## Try it
+
+From the repository root run
+
+```sh
+cargo run --manifest-path continuity/Cargo.toml --locked --example quorum
+cargo test --manifest-path continuity/Cargo.toml --locked --test quorum
+```
+
+The [demo](examples/quorum.rs) uses four synthetic SQLite databases. The first release reaches witnesses 0, 1 and 2. Witness 0 then loses its copy, witness 1 goes offline and witness 3 returns empty. Only witness 2 remembers the disclosure among the three reachable witnesses. The second release is denied. With only two online the client blocks. A safe repeat succeeds after reconnection.
+
+The [tests](tests/quorum.rs) also exercise a real cluster of four local stdio child processes, late writes, missing acknowledgments, different outage sets, forged revisions, hung transports, dishonest acknowledgments and replay. Separate processes on one computer share a failure domain. Deployments require independent operators and storage.
+
+## Deriving the threshold
+
+Let n be the fixed membership, f the maximum number of Byzantine members over the lifetime of a history and q the required votes. Every two quorums overlap in at least 2q − n members. To force an honest intersection require 2q − n > f. To make progress with f silent members require q ≤ n − f. Combining those inequalities gives n > 3f. We use the smallest roster and quorum that satisfy both.
+
+| Members n = 3f + 1 | Required q = 2f + 1 | Fault bound f | Minimum intersection |
+|---:|---:|---:|---:|
+| 4 | 3 | 1 | 2 |
+| 7 | 5 | 2 | 3 |
+| 10 | 7 | 3 | 4 |
+| 13 | 9 | 4 | 5 |
+| 16 | 11 | 5 | 6 |
+
+**Safety** requires at most f members ever behave arbitrarily, including losing or restoring accepted state. Other witnesses may be temporarily unreachable, provided their state survives. **Progress** requires a stable timely quorum through all phases, working storage and randomness, and eventual freedom from competing writers. For four members, one liar plus one silent member can stop progress. One liar plus one silent member cannot force an unsafe release under these assumptions. Membership and thresholds never shrink during an outage.
+
+The design draws on [Malkhi and Reiter's Byzantine quorum systems](https://people.cs.umass.edu/~arun/cs691ee/reading/BQS97.pdf) for authenticated data held by faulty storage and [Lamport's Paxos Made Simple](https://lamport.azurewebsites.net/pubs/paxos-simple.pdf) for promises and adoption. Raspel's trusted proposers extend a cumulative disclosure partition. It does not implement general-purpose Byzantine state machine replication.
+
+## One transition
+
+A **ballot** orders attempts across devices. It contains a 64-bit counter and a fresh 192-bit random tie breaker. Ballot uniqueness depends on trustworthy OS randomness across devices and restores. A **logical revision** counts transitions on the adopted history, including denials and possibly unused charges. A **physical revision** counts successful writes at one witness. Physical revisions can differ across witnesses. Neither revision selects a winner.
+
+1. **Read.** Contact the whole roster. Authenticate each record before interpreting its contents. A missing slot is an empty participant. Malformed responses, failed requests and timeouts contribute no vote. Require at least q usable replies. Enrollment refuses an observed accepted history. Ordinary admission requires an existing accepted history.
+2. **Prepare.** Pick a ballot above every authenticated promise read. At each member, conditionally replace the exact observed head with a fresh encryption of that promise and the member's previous accepted ballot and checkpoint. Empty slots use create-only insertion. If the read was stale the compare-and-set fails. Require q successful writes. Only those members participate in the next phase.
+3. **Adopt and check.** Among successful promises select the greatest authenticated **accepted ballot**. A single such record can carry the only surviving evidence of a prior release in this quorum. Check the independently verified candidate against that checkpoint using [partition composition](../proof/COMPOSITION.md). On refusal retain the old partition. Explicit enrollment alone may start without an accepted value.
+4. **Accept.** Encrypt the resulting checkpoint separately for each prepared member. Replace only the exact promise head, including its nonce. A concurrent higher promise invalidates that write. Require q acknowledgments for this attempt before returning a decision. Only an approved join returns the borrowed, verified Wasm bytes to the trusted host.
+
+No majority vote over decrypted values occurs. An accepted proposal with lost acknowledgments can be adopted even when the original requester received no approval. Recovery may therefore consume unused budget. Rechecking a candidate does not replay earlier programs. A returning member catches up through the same two conditional writes.
+
+## Why two approved histories cannot fork
+
+Let K(b) be the partition in a proposal at ballot b. Write K₂ ⪰ K₁ if K₂ preserves every distinction in K₁ for every tracked observer and coalition. A join refines K or leaves it unchanged. A refusal retains K.
+
+Fix a ballot b acknowledged by an accept quorum. Consider any higher ballot c for which a trusted client produced an accept record, even one that failed to reach quorum. The prepare quorum for c and the accept quorum for b share at least one correct witness w.
+
+* Witness w must have accepted b before promising c. Otherwise the promise at c would have changed the head and prevented that acceptance of b.
+* Consequently the accepted ballot retained by w at prepare time lies in [b, c). Later promises never discard the last accepted value. Every correct conditional write strictly raises the promise or accepts the just-promised ballot.
+* The client at c selects the maximum authenticated accepted ballot from its successful prepare set. Its selected ballot d therefore satisfies b ≤ d < c. A liar can replay a real unconfirmed proposal. Client-only authentication binds it to this roster, slot and session. Trusted clients produce accepted records only after a prepare quorum, so the same argument applies to d.
+* By induction over ballots, K(d) ⪰ K(b), and the verified transition gives K(c) ⪰ K(d). Unique ballots and one intended value per ballot exclude conflicting equal-ballot proposals.
+
+Two approvals are thus ordered by refinement even when their responses arrive out of order. This covers deterministic answers on the same fixed data. Actual execution, slot routing, input identity, side channels and all access paths remain host responsibilities.
+
+## Using the Rust API
+
+Provision one independent [credential and authenticated transport](README.md#host-integration) per member. Save the ordered credentials outside the rollback domain before the first release. All devices must use those same bindings. The constructor accepts 4 through 16 members in the sizes listed above. It rejects duplicate database IDs, handles or encryption keys. The operator must ensure independent placement and pin the server identities.
+
+```rust
+use raspel_continuity::{Candidate, QuorumHistory, Witness};
+use std::time::Duration;
+
+// endpoints is a Vec<Box<dyn Witness + Send>> in the pinned key order.
+let mut history = QuorumHistory::new(&keys, "wallet", endpoints, Duration::from_secs(5))?;
+let candidate = Candidate::verify(policy, expected_source, &module, &proof)?;
+// Use history.start(&candidate) only for explicit first enrollment.
+let charged = history.admit(&candidate)?;
+execute_on_bound_inputs_and_route_declared_slots(charged.module())?;
+```
+
+Each client runs one bounded worker queue per member. A round sends at most one job to each position and waits for responses or its deadline. Responses are attributed to the pinned position through a fresh local channel per round. Each transport must independently authenticate both peers, preserve integrity and secrecy, restrict write access to trusted proposers and enforce I/O deadlines. The [stdio protocol](src/wire.rs) alone supplies no transport authentication. A hung system call can retain a worker until the transport closes. A late write can still consume budget, but its response cannot vote in another round.
+
+On any error withhold execution. On `NoQuorum` retry admission with a new ballot after connectivity or contention improves. Reconnect failed transports using the identical roster. Never generate fresh credentials, lower the threshold or switch to another history mode. A partially completed first enrollment can leave a charge. Investigate missing history separately. There is no migration from single, paired or browser-only sessions in this release.
+
+## Privacy and cost
+
+Each witness sees its own stable random handle, database identifier, local revision and nonce, request types, traffic volume and timing. Distinct random keys, nonces and handles prevent direct ciphertext matching across witnesses. Operators can still correlate connections and timing. Malicious behavior can cause outages or conservative overcharging. The protocol does not hide participation, provide anonymity or make the host constant-time.
+
+The client uses the existing [XChaCha20-Poly1305 implementation](https://docs.rs/chacha20poly1305/0.10.1/chacha20poly1305/) under a separate quorum domain. Associated data locally binds the ordered database IDs and handles, member index, session ID and physical revision. The ciphertext includes the promised and accepted ballots, logical revision and checkpoint. The 72-byte header leaves **1,048,504 bytes** for a summary. A larger join is refused. When storage succeeds, both approval and denial use the same sequence of padded writes. Invalid candidates and unavailable quorums can stop earlier.
+
+Each reachable, initialized witness transfers one read and two writes of 1,048,596 ciphertext bytes apiece per normal attempt. Four healthy witnesses transfer about 12 MiB plus framing. Storage is one current record per member per handle. The verifier retains the existing bounds on symbolic regions and composition work. This version favors simple traffic padding over bandwidth efficiency.

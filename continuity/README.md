@@ -2,7 +2,7 @@
 
 An observer remembers answers after a laptop restores a backup. The verifier must account for those answers too. This native Rust crate adds an optional online admission step to [certificate composition](../proof/COMPOSITION.md). It covers deterministic RSPP v1 modules under a fixed policy, fixed subjects and the same input values.
 
-**Trust assumption.** At least one fixed, independently administered witness must durably retain every acknowledged update for the entire lifetime of the history. The trusted host must use the same provisioned credentials, witness set, scope and input binding on every device. This is a research preview. No witness is deployed by installing the library.
+**Choose the trust model before enrollment.** In single and paired mode at least one fixed, independently administered witness must durably retain every acknowledged update for the entire lifetime of the history. [Quorum mode](QUORUM.md) instead requires 2f + 1 votes from a fixed roster of 3f + 1, with at most f Byzantine witnesses. The trusted host must use the same provisioned credentials, witness set, scope and input binding on every device. This is a research preview. No witness is deployed by installing the library.
 
 ## Run the experiment
 
@@ -30,14 +30,19 @@ The final step deliberately violates the storage rules for one witness. Two loca
 
 Consider two executions. In the first, no disclosure occurred after checkpoint C. In the second, an answer went out and every bit the verifier can read was restored to C. The next request looks identical in both executions. Any verifier that allows it in the first world with probability p will also allow it in the second with probability p. A signature, encrypted file or local chain of hashes can authenticate C in both worlds. Freshness requires some information outside the restored state.
 
-There are two supported configurations.
+There are three supported configurations.
 
 * `History` uses one trusted witness. Restoring a client backup cannot change that witness's head. Restoring the sole witness can erase history.
 * `PairedHistory` requires two separate witnesses on every operation. At least one fixed member must remain correct throughout. Both must acknowledge the same logical transition before the host can execute. The verifier blocks on a missing head, a different revision, or different authenticated checkpoint bytes. Revisions alone would miss two histories with the same length.
+* [`QuorumHistory`](QUORUM.md) supports 4, 7, 10, 13 or 16 independent members. Overlapping quorums carry forward accepted disclosures. A stale minority can catch up without replaying old programs.
 
 Choose the configuration once. Never switch to a fresh scope, replace a credential, fall back to one witness, mix local and witnessed histories, or permit an offline release on failure. The reference implementation has no automatic migration from prior local sessions. Start before the first disclosure.
 
-## The invariant
+## Single and paired mode
+
+For the quorum protocol, its separate safety argument and failure model, see [Disclosure quorums](QUORUM.md).
+
+### The invariant
 
 Write K for the partition of legal inputs retained by the current summary, separately for each observer and coalition. Let Q be the partition established by an independently verified candidate. Joining the two partitions distinguishes inputs whenever either transcript does. The verifier checks every required budget and support floor on the joint partition.
 
