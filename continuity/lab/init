@@ -1,0 +1,22 @@
+#!/busybox sh
+set -eu
+/busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+/busybox mount -t proc proc /proc
+/busybox mount -t sysfs sysfs /sys
+. /modules/load
+/busybox ip link set lo up
+/busybox ip link set eth0 up
+/busybox ip addr add GUEST_IP/30 dev eth0
+echo "booted $(/busybox cat /proc/sys/kernel/random/boot_id)"
+while true; do
+    /raspel-witness serve-tls /state/store.db GUEST_IP:7443 /identity </dev/null &
+    pid=$!
+    read -r action
+    [ "$action" = stop ] || exit 1
+    kill -9 "$pid"
+    wait "$pid" || true
+    echo stopped
+    read -r action
+    [ "$action" = start ] || exit 1
+done
