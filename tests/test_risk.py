@@ -7,7 +7,7 @@ from unittest import TestCase
 
 from check import join
 from raspel import Model, initialize, run
-from risk import measure
+from risk import measure, measure_robust, RobustRisk
 from test_core import partitions
 
 
@@ -96,3 +96,61 @@ class Probabilities(TestCase):
                 Model(src)
         with self.assertRaises(ValueError):
             measure((1, 1), (0, 1), (0, 0), (0, 1))
+
+    def test_robust_lift_epsilon_zero_matches_standard(self):
+        """At epsilon=0, robust lift equals standard lift."""
+        b = (0, 0, 0, 0)
+        s, x, y = (0, 1, 1, 0), (0, 0, 1, 1), (0, 1, 0, 1)
+        from check import join
+        weights = (1, 1, 1, 1)
+        standard = measure(weights, b, join(x, y), s)
+        robust = measure_robust(weights, b, join(x, y), s, 0)
+        self.assertEqual(robust.lift, standard.lift)
+        self.assertEqual(robust.contaminant, -1)  # original distribution
+
+    def test_robust_lift_increases_with_epsilon(self):
+        """Robust lift is monotone in epsilon."""
+        b = (0, 0, 0, 0)
+        s = (0, 1, 1, 0)
+        h = (0, 0, 1, 1)
+        weights = (1, 1, 1, 1)
+        r1 = measure_robust(weights, b, h, s, 0.1)
+        r2 = measure_robust(weights, b, h, s, 0.3)
+        self.assertLessEqual(r1.lift, r2.lift)
+
+    def test_robust_lift_noisy_example(self):
+        """On noisy.rsp, robust lift with epsilon>0 exceeds 3/2 even on first reading."""
+        from pathlib import Path
+        ROOT = Path(__file__).resolve().parents[1]
+        NOISY = (ROOT / "examples/noisy.rsp").read_text()
+        from raspel import Model
+        m = Model(NOISY)
+        b, s = m.initial["meter"], m.views["home"]
+        x = m.views["first"]
+        # Standard lift on first reading is 3/2
+        standard = measure(m.weights, b, x, s)
+        self.assertEqual(standard.lift, F(3, 2))
+        # Robust lift with epsilon=0.1 exceeds 3/2
+        robust = measure_robust(m.weights, b, x, s, 0.1)
+        self.assertGreater(robust.lift, F(3, 2))
+        self.assertNotEqual(robust.contaminant, -1)
+
+    def test_robust_lift_epsilon_one_raises_error(self):
+        """Epsilon >= 1 raises ValueError."""
+        b = (0, 0, 0, 0)
+        s = (0, 1, 1, 0)
+        h = (0, 0, 1, 1)
+        weights = (1, 1, 1, 1)
+        with self.assertRaises(ValueError):
+            measure_robust(weights, b, h, s, 1)
+        with self.assertRaises(ValueError):
+            measure_robust(weights, b, h, s, 1.5)
+
+    def test_robust_lift_negative_epsilon_raises_error(self):
+        """Negative epsilon raises ValueError."""
+        b = (0, 0, 0, 0)
+        s = (0, 1, 1, 0)
+        h = (0, 0, 1, 1)
+        weights = (1, 1, 1, 1)
+        with self.assertRaises(ValueError):
+            measure_robust(weights, b, h, s, -0.1)

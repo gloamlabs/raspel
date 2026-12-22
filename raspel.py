@@ -11,7 +11,7 @@ import sqlite3
 import sys
 
 from check import branches, declarations, join, split
-from risk import measure
+from risk import measure, measure_robust
 
 
 @dataclass
@@ -23,6 +23,7 @@ class Scope:
     allow: list = field(default_factory=list)
     preserve: list = field(default_factory=list)
     limits: dict = field(default_factory=dict)
+    robust_limits: dict = field(default_factory=dict)
     retain: list = field(default_factory=list)
 
 
@@ -66,6 +67,23 @@ def parse_model(source):
                 current.limits[target] = Fraction(bound)
                 continue
             raise ValueError(f"line {line} expected a unique target and a ratio >= 1")
+        if current and op == "max_lift_robust" and len(args) == 3:
+            target, bound, eps = args
+            if weights is None:
+                raise ValueError(f"line {line} max_lift_robust requires explicit weights")
+            try:
+                eps_val = float(eps)
+            except ValueError:
+                eps_val = -1
+            if (target in views and target not in getattr(current, 'robust_limits', {})
+                    and re.fullmatch(r"[1-9][0-9]*(?:/[1-9][0-9]*)?", bound)
+                    and Fraction(bound) >= 1
+                    and 0 <= eps_val < 1):
+                if not hasattr(current, 'robust_limits'):
+                    current.robust_limits = {}
+                current.robust_limits[target] = (Fraction(bound), eps_val)
+                continue
+            raise ValueError(f"line {line} expected a unique target, a ratio >= 1, and epsilon in [0, 1)")
         raise ValueError(f"line {line} invalid scope or view: {' '.join(words)}")
     if not scopes:
         raise ValueError("expected at least one observer")
@@ -178,6 +196,12 @@ class Model:
                                f"{risk.prior} -> {risk.posterior} | "
                                f"information {risk.information:.6f} bits | "
                                f"guess {risk.guess_before} -> {risk.guess_after}")
+            for v, (limit, eps) in scope.robust_limits.items():
+                robust = measure_robust(self.weights, base, new, self.views[v], eps)
+                if robust.lift > limit:
+                    errors.append(f"max_lift_robust {v} exceeds {limit} at {self.worlds[robust.witness]} (eps={eps}, contaminant={robust.contaminant})")
+                details.append(f"  {v} | robust max lift {robust.lift} (eps={eps}) | {robust.value}: "
+                               f"{robust.prior} -> {robust.posterior} | contaminant={robust.contaminant}")
             decision = "DENY " + " | ".join(errors) if errors else "PASS"
             lines.append(f"{scope.name} | step {log2(step):.3f} | "
                          f"total {log2(count):.3f}/{scope.budget} bits | "

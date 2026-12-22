@@ -1,0 +1,30 @@
+# Robust lift example: occupancy with model uncertainty
+# Two readings, independently correct 3/4 of the time given occupancy.
+# The robust lift uses epsilon-contamination: p = (1-eps)*p0 + eps*q
+# where p0 is the declared distribution and q is any distribution.
+
+worlds      a    b    c    d    e    f    g    h
+weights     9    3    3    1    1    3    3    9
+view home   yes  yes  yes  yes  no   no   no   no
+view first  yes  yes  no   no   yes  yes  no   no
+view second yes  no   yes  no   yes  no   yes  no
+
+# Standard lift limit (as in noisy.rsp)
+observer meter budget 1
+  allow first
+  preserve home
+  max_lift home 3/2
+  # Robust lift: the first reading's lift exceeds 3/2 under epsilon=0.1
+  max_lift_robust home 3/2 0.1
+
+observer display budget 1
+  allow second
+  preserve home
+  max_lift home 3/2
+  max_lift_robust home 3/2 0.1
+
+coalition linked meter display budget 2
+  allow first second
+  preserve home
+  max_lift home 3/2
+  max_lift_robust home 3/2 0.1
