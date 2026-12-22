@@ -2,21 +2,21 @@
 
 We ran the same [14 operations](../../finance/README.md) with three single-contract implementations on EthereumJS EVM 10.1.2, Cancun. Each contract processed 140,000 accepted calls and 140,000 rejected calls. The [report](summary.json) includes per-operation results, input and output hashes, and code sizes. These are local measurements of these implementations.
 
-Raspel used less mean gas than both controls for **all 14 operations**. Against Solidity, accepted calls used **1.18% less mean gas** and **1.26% less P95 gas**. Raspel's runtime was **19.72% smaller** and used **19.10% less deployment execution gas**. Against Vyper, accepted calls used **3.95% less mean gas**.
+Raspel used less mean gas than both controls for **all 14 operations**. Against Solidity, accepted calls used **1.21% less mean gas** and **1.26% less P95 gas**. Raspel's runtime was **21.49% smaller** and used **20.81% less deployment execution gas**. Against Vyper, accepted calls used **3.98% less mean gas**.
 
-On the [second input set](holdout.json), mean accepted gas was 32,881.81 for Raspel, 33,274.94 for Solidity and 34,233.97 for Vyper. Raspel used less gas on every measured accepted and rejected call against each control on both sets. Each set has 140,000 calls per lane per build. Both sets use the same distribution and were already available during development. Generalization to other workloads remains untested.
+On the [second input set](holdout.json), mean accepted gas was 32,872.81 for Raspel, 33,274.94 for Solidity and 34,233.97 for Vyper. Raspel used less gas on every measured accepted and rejected call against each control on both sets. Each set has 140,000 calls per lane per build. Both sets use the same distribution and were already available during development. Generalization to other workloads remains untested.
 
 | Measurement | Raspel | Solidity | Vyper |
 | --- | ---: | ---: | ---: |
-| Accepted, mean gas | 32,879.14 | 33,272.23 | 34,231.19 |
-| Accepted, P95 gas | 33,357 | 33,781 | 35,705 |
+| Accepted, mean gas | 32,870.14 | 33,272.23 | 34,231.19 |
+| Accepted, P95 gas | 33,354 | 33,781 | 35,705 |
 | Accepted, max gas | 34,991 | 35,865 | 37,625 |
 | Rejected, mean gas | 15,191.76 | 15,518.19 | 16,064.06 |
 | Rejected, P95 gas | 15,373 | 15,753 | 16,386 |
 | Rejected, max gas | 15,848 | 16,200 | 17,707 |
-| Creation bytes | 2,743 | 3,413 | 5,811 |
-| Runtime bytes | 2,716 | 3,383 | 5,781 |
-| Deployment execution gas | 565,866 | 699,421 | 1,179,487 |
+| Creation bytes | 2,683 | 3,413 | 5,811 |
+| Runtime bytes | 2,656 | 3,383 | 5,781 |
+| Deployment execution gas | 553,853 | 699,421 | 1,179,487 |
 
 | Mean gas on accepted calls | Raspel | Solidity | Vyper |
 | --- | ---: | ---: | ---: |
@@ -24,9 +24,9 @@ On the [second input set](holdout.json), mean accepted gas was 32,881.81 for Ras
 | 2. Claim | 32,748.00 | 33,097.00 | 33,698.00 |
 | 3. Swap, input fee | 33,343.58 | 33,613.63 | 35,246.57 |
 | 4. Swap, output fee | 33,330.15 | 33,597.30 | 35,219.16 |
-| 5. Add liquidity | 33,008.58 | 33,549.41 | 34,491.27 |
+| 5. Add liquidity | 32,964.58 | 33,549.41 | 34,491.27 |
 | 6. Remove liquidity | 32,775.00 | 33,176.00 | 33,787.00 |
-| 7. Bonding curve buy | 33,340.68 | 33,730.54 | 35,510.88 |
+| 7. Bonding curve buy | 33,258.68 | 33,730.54 | 35,510.88 |
 | 8. Fee schedule | 33,448.68 | 33,860.09 | 35,061.42 |
 | 9. Vesting | 32,708.88 | 33,036.18 | 33,617.67 |
 | 10. Vault coverage | 32,659.00 | 33,047.00 | 33,712.00 |
@@ -56,7 +56,7 @@ mkdir "$w/js"
 cp "$b"/*.mjs "$b"/package*.json "$w/js/"
 npm ci --prefix "$w/js" --ignore-scripts --no-audit --no-fund
 VYPER="$w/vyper-env/bin/vyper" node "$w/js/build.mjs" "$w/builds"
-EVM_WORKERS=8 node "$w/js/compare.mjs" "$w" "$w/builds" "$w/results"
+EVM_WORKERS=3 node "$w/js/compare.mjs" "$w" "$w/builds" "$w/results"
 python3 "$b/pairs.py" "$w/results"
 ```
 
@@ -65,7 +65,7 @@ Append 50 to the compare.mjs command for a smoke run with 50 cases per operation
 For the second set, complete the [Solana reproduction](../../finance/README.md) including its pinned second draw. Use those exact inputs and the same creation bytecode.
 
 ```sh
-FINANCE_DATASET=second EVM_WORKERS=8 node "$w/js/compare.mjs" "$w/second" "$w/builds" "$w/second-results"
+FINANCE_DATASET=second EVM_WORKERS=3 node "$w/js/compare.mjs" "$w/second" "$w/builds" "$w/second-results"
 python3 "$b/pairs.py" "$w/results" "$w/second-results"
 ```
 

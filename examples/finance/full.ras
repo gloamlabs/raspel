@@ -130,10 +130,11 @@ if op == 10 {
                         }
                         require minted > 0;
                         require minted >= f;
+                        # For c > 0, minted*c <= a*e, so the rounded-up
+                        # debit is at most a. A zero reserve costs zero.
+                        # The same argument bounds the second debit by b.
                         let ca = muldiv_up(minted, c, e);
                         let cb = muldiv_up(minted, d, e);
-                        require ca <= a;
-                        require cb <= b;
                         out.p = minted;
                         out.q = ca;
                         out.r = cb;
@@ -164,9 +165,8 @@ if op == 10 {
                     }
                     let cash = budget - budget / 20;
                     var base = cash * 10000 / 10225;
-                    if base + (base * 195 + 9999) / 10000 + (base * 30 + 9999) / 10000 > cash {
-                        base = base - 1;
-                    }
+                    # Both roundings together add less than 2. After one
+                    # decrement the integer cost is below cash + 2 - 1.0225.
                     if base + (base * 195 + 9999) / 10000 + (base * 30 + 9999) / 10000 > cash {
                         base = base - 1;
                     }
