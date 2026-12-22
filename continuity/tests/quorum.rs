@@ -875,3 +875,30 @@ fn forged_revision_never_advances_a_floor_and_diagnostics_reset() {
         }
     );
 }
+
+#[test]
+fn largest_roster_excludes_all_five_replays_before_counting_the_eleventh_vote() {
+    let keys = keys(16);
+    let nodes: [Node; 16] = Default::default();
+    let mut h = PredicateHistory::new(&keys, endpoints(&nodes), TIME).unwrap();
+    h.enroll().unwrap();
+    for node in &nodes[11..] {
+        node.set(Fault::Lie);
+    }
+    h.admit(&[[1; 32]], [2; 32]).unwrap();
+    assert_eq!(h.last_report().accepted, u16::MAX);
+    nodes[10].set(Fault::Offline);
+    assert_eq!(h.admit(&[[1; 32]], [3; 32]), Err(Error::NoQuorum));
+    assert_eq!(
+        h.last_report(),
+        QuorumReport {
+            predecessors: 0x03ff,
+            regressed: 0xf800,
+            ..Default::default()
+        }
+    );
+    nodes[10].set(Fault::None);
+    assert_eq!(h.admit(&[[1; 32]], [3; 32]), Err(Error::Denied));
+    assert_eq!(h.last_report().regressed, 0xf800);
+    assert_eq!(h.last_report().accepted, 0x07ff);
+}

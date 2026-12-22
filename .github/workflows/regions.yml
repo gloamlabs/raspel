@@ -38,7 +38,6 @@ jobs:
           flags=()
           if [[ "$RASPEL_LAB" == byzantine ]]; then
             flags+=(--features fault-lab)
-            export RASPEL_LAB_4K=1
           fi
           cargo build --manifest-path continuity/Cargo.toml --release --locked --bins "${flags[@]}"
       - name: Open temporary relay for pinned TLS

@@ -1,6 +1,7 @@
 """Validate client decisions against independent fixture logs in a completed CI run."""
 
 import argparse
+import math
 import sys
 
 from byzantine import CASES, steps
@@ -44,6 +45,8 @@ def check(lines, *, bridge_only=False):
     actual = [(row["faulty"], row["case"], row["verdict"]) for row in cases]
     if actual != expected or any(c["expected"] != c["verdict"] for c in cases):
         raise ValueError("Incomplete or inconsistent client decisions")
+    if not all(math.isfinite(c["ms"]) and c["ms"] > 0 for c in cases):
+        raise ValueError("Invalid measurement")
     if any(c["ms"] < 4900 for c in cases if c["case"].startswith("withheld")):
         raise ValueError("Response deadline not observed")
     confirmations = [
@@ -78,6 +81,19 @@ def check(lines, *, bridge_only=False):
     return fields, cases
 
 
+def check_profile(lines, expected_bytes):
+    """Require matching ciphertext sizes on every test executable invocation."""
+    for role, count in [("client", 4), *[(str(i), 5) for i in range(4)]]:
+        sizes = [
+            line.split("Lab ciphertext bytes ")[1].strip()
+            for line in lines
+            if line.startswith(f"slot-{role}\tExercise the distributed quorum\t")
+            and "Lab ciphertext bytes " in line
+        ]
+        if sizes != [str(expected_bytes)] * count:
+            raise ValueError(f"Missing or incorrect record size for slot {role}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -85,8 +101,12 @@ def main():
         action="store_true",
         help="verify the initial run before the long-lived client was added",
     )
+    parser.add_argument("--profile", choices=("compact", "default"))
     args = parser.parse_args()
-    fields, cases = check(sys.stdin.readlines(), bridge_only=args.bridge_only)
+    lines = sys.stdin.readlines()
+    fields, cases = check(lines, bridge_only=args.bridge_only)
+    if args.profile:
+        check_profile(lines, 4116 if args.profile == "compact" else 1048596)
     events = EVENTS if args.bridge_only else PROBE_EVENTS
     print(f"{len(cases)} decisions and {len(events) * 4} fixture events verified")
     for name, record in sorted(fields.items()):
