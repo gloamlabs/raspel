@@ -146,7 +146,7 @@ coefficients, period lengths or verdicts travel in the bundle.
   true once an envelope has been committed. A later `advance_by` can
   transport those endpoints exactly but cannot recover discarded weights.
 * Portable Rust uses `TemporalStep::AdvanceCompressed(ticks)`. A schedule
-  with this record uses RSPT v3, the v2 header layout and record tag 3
+  with this record and no adaptive run uses RSPT v3, the v2 header layout and record tag 3
   followed by a positive little-endian u64. The recipient pins the
   mode and count. Existing v1 and v2 schedules retain their encodings.
   The [browser](../sdk/README.md#check-a-temporal-plan) uses the same
@@ -161,7 +161,8 @@ coefficients, period lengths or verdicts travel in the bundle.
   [three-bit regression](../compiler/tests/probability_compression.rs)
   has true maximum lift 9/8 after two updates. An endpoint reaches
   19/16. At a 9/8 limit exact verification accepts and compression
-  refuses. Never restart from an empty history after a refusal.
+  refuses. [Adaptive precision](REFINEMENT.md) recovers this approval
+  with one final tick of exact transport. Never restart from an empty history after a refusal.
 * The [finite oracle tests](../compiler/tests/probability_compression.rs)
   enumerate 64 paths per model across 230 cases, including contamination.
   Exact and compressed checks agree in that family on 170 approvals and

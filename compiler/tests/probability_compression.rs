@@ -225,6 +225,9 @@ fn compressed_robust_decisions_match_complete_path_enumeration() {
                     let mut exact = start(&p, &k);
                     exact.advance_by(0, 2).unwrap();
                     assert_eq!(exact.admit(2, SIGNAL, &c.wasm, &c.proof), expected);
+                    let mut adaptive = start(&p, &k);
+                    adaptive.advance_adaptive(0, 2).unwrap();
+                    assert_eq!(adaptive.admit(2, SIGNAL, &c.wasm, &c.proof), expected);
                     let mut compressed = start(&p, &k);
                     compressed.advance_compressed(0, 2).unwrap();
                     assert!(compressed.is_conservative());
@@ -269,6 +272,19 @@ fn conservative_history_can_refuse_a_safe_query() {
     let mut exact = start(policy, &k);
     exact.advance_by(0, 2).unwrap();
     exact.admit(2, SIGNAL, &cert.wasm, &cert.proof).unwrap();
+    let mut adaptive = start(policy, &k);
+    adaptive.advance_adaptive(0, 2).unwrap();
+    assert!(adaptive.is_conservative());
+    adaptive.admit(2, SIGNAL, &cert.wasm, &cert.proof).unwrap();
+    assert_eq!(
+        (
+            adaptive.refined_ticks(),
+            adaptive.epoch(),
+            adaptive.revision()
+        ),
+        (1, 2, 3)
+    );
+    assert!(!adaptive.is_conservative());
     let mut s = start(policy, &k);
     s.advance_compressed(0, 2).unwrap();
     assert!(s.is_conservative());

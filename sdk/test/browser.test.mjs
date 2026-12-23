@@ -166,8 +166,17 @@ function temporalExample() {
       "--example", "temporal", "--", dir], { cwd: new URL("../", import.meta.url) })
     execFileSync("cargo", ["run", "--locked", "--quiet", "--manifest-path", "../compiler/Cargo.toml",
       "--example", "bounded_temporal", "--", join(dir, "long")], { cwd: new URL("../", import.meta.url) })
+    execFileSync("cargo", ["run", "--locked", "--quiet", "--manifest-path", "../compiler/Cargo.toml",
+      "--example", "refinement", "--", join(dir, "adaptive")], { cwd: new URL("../", import.meta.url) })
     const file = name => [...readFileSync(join(dir, name))]
+    const source = name => readFileSync(join(dir, "adaptive", name), "utf8")
     return {
+      adaptive: {
+        policy: source("policy.rpl"), silent: source("silent.ras"), signal: source("signal.ras"),
+        start: file("adaptive/silent.wasm"), end: file("adaptive/signal.wasm"),
+        safe: file("adaptive/safe.rproof"), early: file("adaptive/early.rproof"),
+        long: file("adaptive/long.rproof"), coarse: file("adaptive/coarse.rproof"),
+      },
       long: {
         policy: readFileSync(join(dir, "long/policy.rpl"), "utf8"),
         source: readFileSync(join(dir, "long/silent.ras"), "utf8"),
@@ -218,6 +227,32 @@ for (const engine of [chromium, webkit]) {
     }, { method, args })
     const ok = true, no = false
     const fees = { id: "fees", policy: read("../../examples/fees/fees.rpl").toString() }
+    const adaptive = await left.evaluate(async p => {
+      const { verifyTemporalPlan } = await import("/proof.js")
+      const states = Array.from({ length: 8 }, (_, i) => [i >> 2, (i >> 1) & 1, i & 1])
+      const kernel = states.map(state => ({
+        from: state.map(x => [BigInt(x), BigInt(x)]),
+        branches: states.map(dest => ({
+          by: dest.map((v, i) => BigInt(v - state[i])),
+          weight: 4 + (2 * state[2] - 1) * (2 * dest[0] - 1 + 2 * (2 * dest[2] - 1)),
+        })),
+      }))
+      const run = async (proof, ticks, kind = "advanceAdaptive") => {
+        const steps = [
+          { kind: "release", program: p.silent, wasm: new Uint8Array(p.start) },
+          { kind, ticks },
+          { kind: "release", program: p.signal, wasm: new Uint8Array(p.end) },
+        ]
+        return verifyTemporalPlan(p.policy, kernel, steps, new Uint8Array(proof)).then(() => true, () => false)
+      }
+      return [
+        await run(p.safe, 3n), await run(p.long, 1_000_000_000n),
+        await run(p.early, 2n), await run(p.coarse, 3n, "advanceCompressed"),
+        await run(p.safe, 3n, "advanceCompressed"), await run(p.safe, 2n),
+        await run(p.safe, 0n), await run(p.safe, 3n + (1n << 64n)), await run(p.safe, 3),
+      ]
+    }, plan.adaptive)
+    assert.deepEqual(adaptive, [true, true, false, false, false, false, false, false, false])
     const temporal = await left.evaluate(async p => {
       const { verifyTemporalPlan, verifiedModule } = await import("/proof.js")
       const kernel = [

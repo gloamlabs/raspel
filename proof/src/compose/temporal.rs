@@ -3,6 +3,7 @@
 //! All points in a row have the same per-point weight and transcript.
 mod envelope;
 mod kernel;
+mod refine;
 use super::{
     intern, intersects, Builder, Cell, Result, Span, Summary, MAX_CELLS, MAX_FIELDS, MAX_PAIRS,
 };
@@ -10,9 +11,19 @@ use crate::probability::{self, width};
 use kernel::{shift, Kernel};
 pub use kernel::{TransitionRow, WeightedShift};
 use num_bigint::BigUint as Nat;
-use std::collections::BTreeMap;
+use refine::Window;
+use std::collections::{btree_map::Entry, BTreeMap};
 
 const LIMIT: &str = "temporal probability limit";
+
+#[derive(Clone, Copy)]
+pub(crate) enum Precision {
+    Exact,
+    Compressed,
+    Adaptive,
+}
+
+const MAX_WORK: usize = 64_000_000;
 const MAX_WEIGHT_BITS: u64 = 4096;
 const MAX_PROJECTIONS: usize = 1_000_000;
 // Charge evaluated ticks (including a cycle tail) and release refinements.
@@ -26,16 +37,14 @@ impl Default for PlanBudget {
     fn default() -> Self {
         Self {
             ticks: 4096,
-            work: 64_000_000,
+            work: MAX_WORK,
         }
     }
 }
 
 impl PlanBudget {
     fn charge(&mut self, work: Work) -> Result<()> {
-        let cost = (MAX_PAIRS - work.pairs)
-            + (MAX_FIELDS - work.fields)
-            + (MAX_PROJECTIONS - work.projections);
+        let cost = (MAX_PAIRS - work.pairs) + work.generated + (MAX_PROJECTIONS - work.projections);
         self.work = self.work.checked_sub(cost).ok_or(LIMIT)?;
         Ok(())
     }
@@ -44,6 +53,7 @@ impl PlanBudget {
 struct Work {
     pairs: usize,
     fields: usize,
+    generated: usize,
     projections: usize,
 }
 impl Default for Work {
@@ -51,6 +61,7 @@ impl Default for Work {
         Self {
             pairs: MAX_PAIRS,
             fields: MAX_FIELDS,
+            generated: 0,
             projections: MAX_PROJECTIONS,
         }
     }
@@ -61,7 +72,15 @@ impl Work {
         Ok(())
     }
     fn store(&mut self, fields: usize) -> Result<()> {
-        self.fields = self.fields.checked_sub(fields).ok_or(LIMIT)?;
+        self.account(fields, fields)
+    }
+
+    fn account(&mut self, stored: usize, generated: usize) -> Result<()> {
+        self.fields = self.fields.checked_sub(stored).ok_or(LIMIT)?;
+        self.generated = self.generated.checked_add(generated).ok_or(LIMIT)?;
+        if self.generated > MAX_WORK {
+            return Err(LIMIT);
+        }
         Ok(())
     }
 }
@@ -160,8 +179,21 @@ fn accumulate(
     weight: Nat,
     work: &mut Work,
 ) -> Result<()> {
-    work.store(fields(&now, &then, &weight))?;
-    *table.entry(Pair { now, then }).or_default() += weight;
+    let cost = fields(&now, &then, &weight);
+    match table.entry(Pair { now, then }) {
+        Entry::Vacant(row) => {
+            work.store(cost)?;
+            row.insert(weight);
+        }
+        Entry::Occupied(mut row) => {
+            // Only new limbs consume additional table space. Every generated
+            // contribution still counts in full against the work budget.
+            let before = row.get().bits().div_ceil(64);
+            *row.get_mut() += weight;
+            let after = row.get().bits().div_ceil(64);
+            work.account((after - before) as usize, cost)?;
+        }
+    }
     if table.len() > MAX_CELLS {
         return Err(LIMIT);
     }
@@ -193,6 +225,7 @@ pub struct TemporalSession {
     kernel: Kernel,
     history: Vec<Table>,
     conservative: bool,
+    window: Option<Window>,
     epoch: u64,
     revision: u64,
 }
@@ -232,15 +265,22 @@ impl TemporalSession {
             kernel,
             history: vec![initial],
             conservative: false,
+            window: None,
             epoch: 0,
             revision: 0,
         })
     }
 
-    /// True once a certified envelope was committed. Further checks may
+    /// True while the active proof relies on compression. Further checks may
     /// conservatively reject releases that would pass with the exact past.
     pub fn is_conservative(&self) -> bool {
         self.conservative
+    }
+
+    /// Ticks replayed without new widening in the active adaptive window.
+    /// A zero value means no successful refinement is retained.
+    pub fn refined_ticks(&self) -> u64 {
+        self.window.as_ref().map_or(0, |w| w.exact)
     }
 
     pub fn epoch(&self) -> u64 {
@@ -253,7 +293,7 @@ impl TemporalSession {
     pub fn revision(&self) -> u64 {
         self.revision
     }
-    /// Total number of weighted symbolic rows across all epoch marginals.
+    /// Active weighted rows, excluding optional replay storage.
     pub fn regions(&self) -> usize {
         self.history.iter().map(Table::len).sum()
     }
@@ -301,9 +341,38 @@ impl TemporalSession {
         self.check_revision(expected)?;
         let revision = expected.checked_add(1).ok_or(LIMIT)?;
         let next = candidate(&self.template.policy, program, module, proof)?;
+        let (history, conservative, depth) = match self.release(&self.history, &next.cells, budget)
+        {
+            Ok(history) => (history, self.conservative, self.refined_ticks()),
+            Err(refine::LIFT) if self.conservative => {
+                let Some(window) = self.window.as_ref() else {
+                    return Err(refine::LIFT);
+                };
+                window.retry(self, &next.cells, budget)?
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(window) = &mut self.window {
+            window.exact = depth;
+            if !window.record(next.cells) {
+                self.window = None;
+            }
+        }
+        self.conservative = conservative;
+        self.history = history;
+        self.revision = revision;
+        Ok(())
+    }
+
+    fn release(
+        &self,
+        previous: &[Table],
+        cells: &[Cell],
+        budget: &mut PlanBudget,
+    ) -> Result<Vec<Table>> {
         let mut work = Work::default();
         let mut history = Vec::new();
-        for old in &self.history {
+        for old in previous {
             let mut out = Table::new();
             let mut labels: Vec<_> = self
                 .template
@@ -312,7 +381,7 @@ impl TemporalSession {
                 .map(|_| BTreeMap::new())
                 .collect();
             for (pair, weight) in old {
-                for cell in &next.cells {
+                for cell in cells {
                     work.pair()?;
                     let Some(cut) = intersection(&pair.now, &cell.axes) else {
                         continue;
@@ -328,11 +397,11 @@ impl TemporalSession {
             history.push(out);
         }
         compact(&mut history)?;
-        self.validate(&history, &mut work)?;
+        let verdict = self.validate(&history, &mut work);
+        // A failed lift check can trigger a retry. Charge its work too.
         budget.charge(work)?;
-        self.revision = revision;
-        self.history = history;
-        Ok(())
+        verdict?;
+        Ok(history)
     }
 
     /// Check a silent public tick before committing it. Even without a
@@ -344,20 +413,40 @@ impl TemporalSession {
     /// Atomically check a nonempty run of silent ticks. Skip only cycles
     /// witnessed by structural equality of the entire normalized state.
     pub fn advance_by(&mut self, expected: u64, ticks: u64) -> Result<()> {
-        self.advance_metered(expected, ticks, false, &mut PlanBudget::default())
+        self.advance_metered(
+            expected,
+            ticks,
+            Precision::Exact,
+            &mut PlanBudget::default(),
+        )
     }
 
     /// Allow verified conservative compression of past obligations during
     /// this run. The current marginal is always propagated exactly.
     pub fn advance_compressed(&mut self, expected: u64, ticks: u64) -> Result<()> {
-        self.advance_metered(expected, ticks, true, &mut PlanBudget::default())
+        self.advance_metered(
+            expected,
+            ticks,
+            Precision::Compressed,
+            &mut PlanBudget::default(),
+        )
+    }
+
+    /// Opt in to bounded refinement on a subsequent lift refusal.
+    pub fn advance_adaptive(&mut self, expected: u64, ticks: u64) -> Result<()> {
+        self.advance_metered(
+            expected,
+            ticks,
+            Precision::Adaptive,
+            &mut PlanBudget::default(),
+        )
     }
 
     pub(crate) fn advance_metered(
         &mut self,
         expected: u64,
         ticks: u64,
-        compress: bool,
+        precision: Precision,
         budget: &mut PlanBudget,
     ) -> Result<()> {
         self.check_revision(expected)?;
@@ -366,9 +455,42 @@ impl TemporalSession {
         }
         let revision = expected.checked_add(ticks).ok_or(LIMIT)?;
         let epoch = self.epoch.checked_add(ticks).ok_or(LIMIT)?;
-        let mut remaining = ticks;
         let mut conservative = self.conservative;
-        let mut state = self.history.clone();
+        let (history, window) = match precision {
+            Precision::Adaptive => {
+                let (state, replay) = Window::advance(self, ticks, &mut conservative, budget)?;
+                (state, Some(replay))
+            }
+            _ => (
+                self.run(
+                    self.history.clone(),
+                    ticks,
+                    matches!(precision, Precision::Compressed),
+                    &mut conservative,
+                    budget,
+                )?,
+                None,
+            ),
+        };
+        self.history = history;
+        self.window = window;
+        self.conservative = conservative;
+        self.epoch = epoch;
+        self.revision = revision;
+        Ok(())
+    }
+
+    fn run(
+        &self,
+        mut state: Vec<Table>,
+        mut remaining: u64,
+        compress: bool,
+        conservative: &mut bool,
+        budget: &mut PlanBudget,
+    ) -> Result<Vec<Table>> {
+        if remaining == 0 {
+            return Ok(state);
+        }
         // Brent's cycle detector needs one anchor regardless of elapsed time.
         // Each step to a repeated state has already passed all policy checks.
         let mut anchor = state.clone();
@@ -376,7 +498,7 @@ impl TemporalSession {
         let mut period = 0;
         while remaining > 0 {
             budget.ticks = budget.ticks.checked_sub(1).ok_or(LIMIT)?;
-            state = self.tick(&state, budget, compress, &mut conservative)?;
+            state = self.tick(&state, budget, compress, conservative)?;
             remaining -= 1;
             period += 1;
             if state == anchor {
@@ -387,11 +509,7 @@ impl TemporalSession {
                 period = 0;
             }
         }
-        self.history = state;
-        self.conservative = conservative;
-        self.epoch = epoch;
-        self.revision = revision;
-        Ok(())
+        Ok(state)
     }
 
     fn tick(
@@ -466,5 +584,40 @@ impl TemporalSession {
             model.check_weighted(&cells, Some(&weights), &mut work.projections)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_rows_charge_every_contribution_and_only_retained_limbs() {
+        let mut work = Work::default();
+        let mut table = Table::new();
+        let cell = Cell {
+            axes: vec![Span(0, 0)],
+            labels: vec![0],
+            facts: vec![0],
+        };
+        let cost = fields(&cell.axes, &cell, &Nat::from(1u32));
+        for w in [u64::MAX, 1, 1] {
+            accumulate(
+                &mut table,
+                cell.axes.clone(),
+                cell.clone(),
+                Nat::from(w),
+                &mut work,
+            )
+            .unwrap();
+        }
+        assert_eq!(table.len(), 1);
+        assert_eq!(work.generated, 3 * cost);
+        assert_eq!(MAX_FIELDS - work.fields, cost + 1);
+        let mut budget = PlanBudget {
+            ticks: 1,
+            work: 3 * cost - 1,
+        };
+        assert_eq!(budget.charge(work), Err(LIMIT));
     }
 }

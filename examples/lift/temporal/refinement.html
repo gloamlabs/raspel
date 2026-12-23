@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src 'self'; connect-src 'self'">
+<title>Raspel · Adaptive precision</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;background:#f6f4ef;color:#15171a;width:min(90%,870px);padding:5vh 0;font:16px/1.5 system-ui,sans-serif}
+header,footer,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{font-weight:700;font-size:21px}
+header small,footer a{margin-left:auto}
+mark{width:33px;height:22px;background:linear-gradient(#15171a 25%,transparent 25% 38%,#15171a 38% 63%,transparent 63% 75%,#e94b2a 75%)}
+h1{font-size:clamp(36px,5vw,58px);letter-spacing:-.055em;line-height:1.05;margin:5vh 0 16px}
+small,footer,figcaption{color:#595953;font-size:14px;font-weight:400}
+p{color:#474844;max-width:74ch;margin:0 0 20px}
+nav{gap:4px;border-block:1px solid #cecec9;padding:10px 0}
+nav span{margin-right:auto}
+button{background:transparent;color:inherit;border:0;font:inherit;padding:8px 14px;cursor:pointer;border-radius:5px}
+button[aria-pressed=true]{background:#15171a;color:white}
+button:disabled{cursor:wait}
+figure{margin:32px 0 20px}
+.row{display:grid;grid-template-columns:130px 1fr 92px;gap:14px;align-items:center;margin:18px 0}
+.track{background:#e6e3dc;height:22px;position:relative}
+.track:after{content:"";position:absolute;top:-9px;bottom:-9px;left:25%;width:2px;background:#15171a}
+.bar{width:100%;background:#db4926;height:100%}
+#refined{width:25%;background:#217252}
+b{text-align:right;font-variant-numeric:tabular-nums}
+figcaption{margin-top:12px}
+output{margin:24px 0 8px;display:grid;grid-template-columns:1fr 1fr;gap:14px;font-weight:600;font-size:20px;letter-spacing:-.025em}
+output span{border-top:1px solid #cecec9;padding:14px 0}
+[data-state=pass]{color:#176241}
+[data-state=blocked]{color:#ac381d}
+footer{border-top:1px solid #cecec9;padding-top:12px;margin-top:32px}
+a{color:inherit}
+@media(max-width:620px){nav span{width:100%}nav button{padding:7px;flex:auto}.row{grid-template-columns:83px 1fr 68px;gap:8px;font-size:14px}output{font-size:16px;grid-template-columns:1fr;gap:0}output span{padding:9px 0}}
+</style>
+<header><mark aria-hidden="true"></mark>Raspel <small>Adaptive precision</small></header>
+<main>
+<h1>Can the shop see this signal?</h1>
+<p>A signal is linked to an earlier secret. That link weakens with each update. The policy allows an answer only if it raises the probability of any secret value by at most 3.125% relative to its prior.</p>
+<nav aria-label="Updates since the start"><span>Time before the question</span>
+<button>2 ticks</button><button>3 ticks</button><button>1 billion ticks</button></nav>
+<figure>
+<div class="row">Compressed<div class="track"><div class="bar"></div></div><b>+12.5%</b></div>
+<div class="row">Adaptive<div class="track"><div id="refined" class="bar"></div></div><b id="bound"></b></div>
+<figcaption>Calculated upper bounds for this model. The black line marks the policy limit. The browser checks each plan independently in WebAssembly.</figcaption>
+</figure>
+<output aria-live="polite"><span id="coarse"></span><span id="adaptive"></span></output>
+<p id="why"></p>
+</main>
+<footer>Synthetic data · Local verification · RSPT v3 and v4 <a href="compression.html">Explore compression →</a></footer>
+<script type="module">
+import {verifyTemporalPlan} from "./proof.js"
+const el = id => document.getElementById(id)
+async function read(name) {
+  const response = await fetch("adaptive/"+name)
+  if(!response.ok) throw Error()
+  return new Uint8Array(await response.arrayBuffer())
+}
+const source = async name => new TextDecoder().decode(await read(name))
+const release = async name => ({kind:"release",program:await source(name+".ras"),wasm:await read(name+".wasm")})
+const states = Array.from({length:8},(_,i)=>[i>>2,(i>>1)&1,i&1])
+const kernel = states.map(state => ({
+  from: state.map(n=>[BigInt(n),BigInt(n)]),
+  branches: states.map(dest=>({
+    by: dest.map((n,i)=>BigInt(n-state[i])),
+    weight: 4+(2*state[2]-1)*(2*dest[0]-1+2*(2*dest[2]-1))
+  }))
+}))
+const buttons = [...document.querySelectorAll("button")]
+buttons.forEach(b=>{b.disabled=true})
+try {
+  const policy=await source("policy.rpl")
+  const first=await release("silent"), last=await release("signal")
+  async function select(i) {
+    buttons.forEach((b,n)=>{b.disabled=true;b.setAttribute("aria-pressed",String(i===n))})
+    const ticks=[2n,3n,1_000_000_000n][i]
+    el("bound").textContent=i===0?"+6.25%":"+3.125%"
+    el("refined").style.width=i===0?"50%":"25%"
+    el("refined").style.background=i===0?"#db4926":"#217252"
+    el("why").textContent=[
+      "Even the exact calculation exceeds the limit after two ticks. Both plans should be blocked.",
+      "Recomputing the final two ticks brings the bound down to the exact limit. Equality is allowed.",
+      "The older checkpoint still covers many histories. Recomputing two ticks is enough to prove the limit, even though the true increase is smaller."
+    ][i]
+    for (const id of ["coarse","adaptive"]) {
+      el(id).textContent="Verifying…"
+      el(id).dataset.state=""
+    }
+    for(const [id,title,kind,file] of [
+      ["coarse","Compressed","advanceCompressed",["coarse-early","coarse","coarse-long"][i]],
+      ["adaptive","Adaptive","advanceAdaptive",["early","safe","long"][i]]
+    ]){
+      try {
+        const proof=await read(file+".rproof")
+        await verifyTemporalPlan(policy,kernel,[first,{kind,ticks},last],proof)
+        el(id).textContent=title+" · Verified"
+        el(id).dataset.state="pass"
+      } catch {
+        el(id).textContent=title+" · Blocked"
+        el(id).dataset.state="blocked"
+      }
+    }
+    buttons.forEach(b=>{b.disabled=false})
+  }
+  buttons.forEach((b,i)=>{b.onclick=()=>select(i)})
+  await select(1)
+} catch {
+  el("why").textContent="Unable to load the demo. Serve the complete folder over localhost."
+}
+</script>
+</html>

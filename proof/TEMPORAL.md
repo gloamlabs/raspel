@@ -194,7 +194,8 @@ representation promised for arbitrary kernels.
 [Certified conservative compression](COMPRESSION.md) extends the exact
 method to some nonrepeating histories. It keeps a segment of possible
 joint laws and checks both endpoints. An opt-in release can be refused
-even when the exact distribution would pass.
+even when the exact distribution would pass. [Adaptive precision](REFINEMENT.md)
+can tighten that bound while preserving all earlier obligations.
 
 ## Contract and wire format
 
@@ -215,8 +216,10 @@ even when the exact distribution would pass.
   count, i64 endpoint pairs, u32 branch count and branches of u32 weight
   followed by one i64 offset per axis. Version 1 retains the u8 record
   count for up to 64 ordinary records. Version 2 covers longer schedules
-  or `AdvanceBy` runs. Any `AdvanceCompressed` run selects version 3.
-  Both use a u32 record count. Record 3 carries a positive u64 tick
+  or `AdvanceBy` runs. `AdvanceCompressed` selects at least version 3.
+  `AdvanceAdaptive` selects version 4. Versions 2 through 4 use a u32
+  record count. Record 4 carries a positive u64 tick count and enables
+  bounded adaptive refinement. Record 3 carries a positive u64 tick
   count and permits certified conservative compression during that run.
   Record 0 advances once. Record 2 carries a u64 count of at least two
   silent ticks. Record 1 carries a u32 length and an RSPP v2 proof binding
@@ -249,8 +252,9 @@ A plan allows 4,096 records and a 1 MiB proof. Kernel limits include
 evaluate up to 4,096 actual ticks. Tick and release refinements share
 64 million units for pair checks, generated fields and projections. Skipped periods
 cost no evaluated ticks. Each transition also caps rows per table at
-4,096, normalized weights at 4,096 bits and generated storage at 131,072
-field units including integer limbs. These limits measure work and storage units.
+4,096, normalized weights at 4,096 bits and table storage at 131,072
+field units including integer limbs. Duplicate row contributions charge
+additional limb storage and the full work of generating each contribution. These limits measure work and storage units.
 Process memory also includes allocation and temporary state. A session
 can continue across calls while its representation fits and its counters
 have room. Failure blocks admission.

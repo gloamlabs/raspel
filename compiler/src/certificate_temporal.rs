@@ -20,11 +20,13 @@ pub fn certify_temporal(
     for step in schedule {
         match step {
             TemporalStep::Advance => proof.push(0),
-            TemporalStep::AdvanceBy(n) | TemporalStep::AdvanceCompressed(n) => {
-                proof.push(if matches!(step, TemporalStep::AdvanceCompressed(_)) {
-                    3
-                } else {
-                    2
+            TemporalStep::AdvanceBy(n)
+            | TemporalStep::AdvanceCompressed(n)
+            | TemporalStep::AdvanceAdaptive(n) => {
+                proof.push(match step {
+                    TemporalStep::AdvanceAdaptive(_) => 4,
+                    TemporalStep::AdvanceCompressed(_) => 3,
+                    _ => 2,
                 });
                 proof.extend(n.to_le_bytes());
             }

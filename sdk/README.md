@@ -167,6 +167,8 @@ For two or more consecutive silent ticks use `{ kind: "advanceBy", ticks: 1_000_
 
 To allow [certified conservative compression](../proof/COMPRESSION.md), pin `{ kind: "advanceCompressed", ticks: 1_000_000_000n }` and a matching RSPT v3 proof. The count must be a positive unsigned 64-bit `bigint`. The worker constructs and verifies the bounds locally. A bound may block a release that exact history would allow. Future records retain the bounds. Use ordinary updates throughout the schedule when exact verification is required.
 
+For [adaptive precision](../proof/REFINEMENT.md), use `{ kind: "advanceAdaptive", ticks: 3n }` with an RSPT v4 proof. The positive u64 tick count is pinned. The verifier can recompute up to 64 recent ticks without further widening if a lift check fails. Earlier disclosures remain covered even when they predate the replay window. An inconclusive check rejects the promise.
+
 The promise resolves to `undefined` on success. It returns no executable and leaves IndexedDB unchanged. Keep execution and persistent admission in the trusted host. Errors, wrong worker responses and timeouts must block release. The browser transport caps the combined policy, kernel, expected sources, modules and proof at 1 MiB.
 
 To try the interactive example, run these commands from the repository root after installing SDK dependencies and the Rust Wasm target.
@@ -178,6 +180,8 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory "$out"
 ```
 
 Open [the wallet example](http://127.0.0.1:8765). Check 4, then 3. Each standalone certificate passes. Only the first schedule passes with the previous answer included.
+
+Open [Can the shop see this signal?](http://127.0.0.1:8765/refinement.html) to compare v3 and v4. Try two ticks, then three. Both methods must block at two ticks. The adaptive plan passes at three.
 
 Try [One billion updates, ten rows](http://127.0.0.1:8765/compression.html) to explore the endpoint bound. Check the single answer, then verify both answers against the same one-bit budget.
 

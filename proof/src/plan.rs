@@ -1,6 +1,9 @@
-//! RSPT v1 through v3. The recipient supplies the entire expected schedule and kernel.
+//! RSPT v1 through v4. The recipient supplies the entire expected schedule and kernel.
 //! An untrusted byte stream never selects an update, a policy or a program.
-use crate::{compose::PlanBudget, Result, TemporalSession, TransitionRow, MAX_ARTIFACT};
+use crate::{
+    compose::{PlanBudget, Precision},
+    Result, TemporalSession, TransitionRow, MAX_ARTIFACT,
+};
 
 pub const MAX_PLAN: usize = 1_048_576;
 pub const MAX_RECORDS: usize = 4096;
@@ -14,6 +17,8 @@ pub enum TemporalStep<'a> {
     AdvanceBy(u64),
     /// One or more silent ticks allowing certified conservative compression.
     AdvanceCompressed(u64),
+    /// Allow bounded replay when a later release fails the lift check.
+    AdvanceAdaptive(u64),
 }
 
 /// Canonical public header for producers. Validation of the kernel against
@@ -34,9 +39,15 @@ pub fn temporal_header(kernel: &[TransitionRow], schedule: &[TemporalStep<'_>]) 
                 version = version.max(2);
                 n
             }
-            TemporalStep::AdvanceCompressed(0) => return Err(INVALID),
+            TemporalStep::AdvanceCompressed(0) | TemporalStep::AdvanceAdaptive(0) => {
+                return Err(INVALID)
+            }
             TemporalStep::AdvanceCompressed(n) => {
-                version = 3;
+                version = version.max(3);
+                n
+            }
+            TemporalStep::AdvanceAdaptive(n) => {
+                version = 4;
                 n
             }
             _ => 1,
@@ -99,17 +110,22 @@ pub fn verify_temporal(
             TemporalStep::Advance => {
                 data = data.strip_prefix(&[0]).ok_or(INVALID)?;
                 let current = session.as_mut().ok_or(INVALID)?;
-                current.advance_metered(current.revision(), 1, false, &mut budget)?;
+                current.advance_metered(current.revision(), 1, Precision::Exact, &mut budget)?;
             }
-            TemporalStep::AdvanceBy(n) | TemporalStep::AdvanceCompressed(n) => {
-                let compress = matches!(step, TemporalStep::AdvanceCompressed(_));
-                let tag = if compress { 3 } else { 2 };
+            TemporalStep::AdvanceBy(n)
+            | TemporalStep::AdvanceCompressed(n)
+            | TemporalStep::AdvanceAdaptive(n) => {
+                let (tag, precision) = match step {
+                    TemporalStep::AdvanceAdaptive(_) => (4, Precision::Adaptive),
+                    TemporalStep::AdvanceCompressed(_) => (3, Precision::Compressed),
+                    _ => (2, Precision::Exact),
+                };
                 data = data
                     .strip_prefix(&[tag])
                     .and_then(|d| d.strip_prefix(&n.to_le_bytes()))
                     .ok_or(INVALID)?;
                 let current = session.as_mut().ok_or(INVALID)?;
-                current.advance_metered(current.revision(), *n, compress, &mut budget)?;
+                current.advance_metered(current.revision(), *n, precision, &mut budget)?;
             }
             TemporalStep::Release(program) => {
                 let rest = data.strip_prefix(&[1]).ok_or(INVALID)?;
