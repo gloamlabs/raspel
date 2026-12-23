@@ -1,0 +1,7 @@
+# A nonnegative count with P(count >= k) = 1 / (k + 1).
+input count: Int;
+measure telescoping;
+observer reader budget 1;
+allow reader count >= 999999;
+max_lift reader 1000000 of count >= 999999;
+max_lift_robust reader 1999999 1/2 of count >= 999999;

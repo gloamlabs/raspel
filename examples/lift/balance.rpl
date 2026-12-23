@@ -1,0 +1,7 @@
+# Uniform nonnegative signed balances. A threshold divides the domain in half.
+input balance: Int;
+assume balance >= 0;
+measure uniform;
+observer shop budget 1;
+allow shop balance >= 4611686018427387904;
+max_lift_robust shop 4 1/2 of balance;

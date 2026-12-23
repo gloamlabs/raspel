@@ -19,7 +19,7 @@ fn positive(s: &str) -> Option<BigUint> {
     }
 }
 
-fn bound(limit: &str, epsilon: &str) -> Option<Bound> {
+pub(crate) fn bound(limit: &str, epsilon: &str) -> Option<Bound> {
     let (n, d) = limit.split_once('/').unwrap_or((limit, "1"));
     let (n, d) = (positive(n)?, positive(d)?);
     let (p, q) = if let Some((a, b)) = epsilon.split_once('/') {

@@ -3,8 +3,8 @@
 The Rust and Python finite checkers accept `max_lift_robust <target> <limit> <epsilon>`
 in an observer or coalition with explicit positive world weights. Use an integer
 or fraction at least one for the limit. Epsilon is in [0, 1) and accepts decimal
-or fractional notation. Both comparisons are exact. The Rust symbolic checker
-does not support weighted policies.
+or fractional notation. Both comparisons are exact. For a distribution over input expressions, use the
+[Rust symbolic lift checker](symbolic-lift.md).
 
 For example, run the [independent bits example](../examples/robust_lift.rsp).
 

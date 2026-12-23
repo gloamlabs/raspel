@@ -252,7 +252,7 @@ The generated executable validates input count, types and assumptions before pri
 
 A domain predicate determines feasibility. It does not determine relative frequency. Even a countably infinite collection of integers has no uniform distribution giving equal mass to every member. A valid posterior calculation needs a measure and a model of correlations.
 
-The symbolic parser rejects `weights` and `max_lift`. Use the [weighted finite checker](checker.md#weighted-observations) for those contracts. A future symbolic probability backend must integrate or bound the mass of each observation class. It cannot safely replace a probability bound with satisfiability alone.
+Use [symbolic lift](symbolic-lift.md) for an explicit measure over inputs and [weighted finite checking](checker.md#weighted-observations) for tables. Ordinary deterministic commands reject probability rules. Satisfiability alone does not determine probability mass.
 
 ## 9. Differential validation
 

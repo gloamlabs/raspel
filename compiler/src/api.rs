@@ -17,6 +17,7 @@
 //! # }
 //! ```
 pub use crate::certificate::{certify, Certificate};
+pub use crate::symbolic::local::lift::SymbolicLiftSession;
 pub use crate::weighted::WeightedSession;
 use crate::{parser_mode, policy, symbolic, Program, Result};
 use std::cell::RefCell;

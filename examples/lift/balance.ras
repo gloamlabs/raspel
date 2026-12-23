@@ -1,0 +1,2 @@
+input balance: Int;
+reveal balance >= 4611686018427387904 to shop;

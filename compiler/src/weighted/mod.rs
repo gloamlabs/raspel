@@ -1,6 +1,7 @@
 //! Fixed-world, weighted disclosure. No solver or actual secret is needed.
 mod lift;
 mod parse;
+pub(crate) use {lift::Bound, parse::bound};
 
 use crate::{api::Verdict, Result};
 use num_bigint::BigUint;
@@ -10,7 +11,7 @@ type Cells = Vec<usize>;
 type Pending = Vec<(usize, Cells)>;
 
 // Canonical labels let us compare partitions and index their parent cells.
-fn partition<T: Eq + std::hash::Hash>(labels: impl Iterator<Item = T>) -> Cells {
+pub(crate) fn partition<T: Eq + std::hash::Hash>(labels: impl Iterator<Item = T>) -> Cells {
     let mut first = HashMap::new();
     labels
         .enumerate()

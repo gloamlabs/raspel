@@ -3,6 +3,7 @@
 //! to complete the cover is an error, never a proof from sampled points.
 mod certificate;
 pub(crate) use certificate::generate;
+pub(crate) mod lift;
 mod linear;
 mod range;
 mod views;
@@ -160,6 +161,7 @@ impl<'a> Cover<'a> {
         fixed: &[usize],
         views: &mut [View<'_>],
         terms: usize,
+        mut mass: Option<&mut lift::Mass>,
     ) -> Result<bool> {
         let mut start = self.initial.clone();
         if !raw {
@@ -168,7 +170,7 @@ impl<'a> Cover<'a> {
             for (&id, r) in self.policy.inputs.iter().zip(&mut start) {
                 if self.graph.code[id].ty == Ty::Int {
                     let (lo, hi) = bounds(self.graph, self.policy, id);
-                    let (lo, hi) = (lo.max(i128::from(i64::MIN)), hi.min(i128::from(i64::MAX)));
+                    let (lo, hi) = (lo.max(i128::from(r.0)), hi.min(i128::from(r.1)));
                     if lo > hi {
                         return Err("empty input domain".into());
                     }
@@ -225,6 +227,9 @@ impl<'a> Cover<'a> {
                 }
                 continue;
             }
+            if let Some(m) = mass.as_deref_mut() {
+                m.record(&inputs, &self.row)?;
+            }
             if !views.is_empty() {
                 storage = storage.checked_sub(terms + 16 * views.len()).ok_or(LIMIT)?;
             }
@@ -240,13 +245,18 @@ impl<'a> Cover<'a> {
 }
 
 pub(crate) fn verify(graph: &Program, policy: &Policy) -> Result<bool> {
-    let mut cover = Cover::new(graph, policy)?;
+    verify_cover(Cover::new(graph, policy)?, None)
+}
+
+fn verify_cover(mut cover: Cover<'_>, mass: Option<&mut lift::Mass>) -> Result<bool> {
+    let graph = cover.graph;
+    let policy = cover.policy;
     if graph
         .code
         .iter()
         .enumerate()
         .any(|(i, v)| cover.validation[i] && v.arithmetic())
-        && !cover.prove(true, &[], &mut [], 0)?
+        && !cover.prove(true, &[], &mut [], 0, None)?
     {
         return Ok(false);
     }
@@ -256,6 +266,9 @@ pub(crate) fn verify(graph: &Program, policy: &Policy) -> Result<bool> {
         .iter()
         .filter_map(|s| View::new(&cover, s, &mut fixed))
         .collect();
+    if let Some(m) = mass.as_ref() {
+        m.require_constants(&mut fixed);
+    }
     let terms = policy
         .scopes
         .iter()
@@ -266,8 +279,10 @@ pub(crate) fn verify(graph: &Program, policy: &Policy) -> Result<bool> {
                 + s.protected.len()
                 + s.minimums.len()
         })
-        .sum();
+        .sum::<usize>()
+        + mass.as_ref().map_or(0, |m| m.cost());
     fixed.sort_unstable();
     fixed.dedup();
-    Ok(cover.prove(false, &fixed, &mut views, terms)? && views.into_iter().all(View::complete))
+    Ok(cover.prove(false, &fixed, &mut views, terms, mass)?
+        && views.into_iter().all(View::complete))
 }

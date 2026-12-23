@@ -1,0 +1,9 @@
+# 2^128 assignments. Four sign combinations of equal size.
+input x: Int;
+input y: Int;
+measure density if x < 0 { if y < 0 { 1 } else { 2 } }
+                else { if y < 0 { 2 } else { 4 } };
+observer reader budget 1;
+allow reader x < 0;
+max_lift reader 1 of y < 0;
+max_lift_robust reader 2 1/2 of y < 0;

@@ -183,16 +183,66 @@ pub fn parse_mode(source: &str, arithmetic: bool) -> Result<(Program, Policy)> {
         code: vec![],
         releases: vec![],
     };
-    let policy = append_mode(source, &mut graph, arithmetic)?;
+    let policy = append_mode(source, &mut graph, arithmetic, None)?;
     Ok((graph, policy))
 }
 
 // Append one isolated policy namespace, allocating fresh SSA registers.
 pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
-    append_mode(source, graph, false)
+    append_mode(source, graph, false, None)
 }
 
-fn append_mode(source: &str, graph: &mut Program, arithmetic: bool) -> Result<Policy> {
+// Only the lift entry point accepts probability declarations. Other backends
+// cannot parse a contract and accidentally drop its probabilistic rules.
+pub(crate) enum Measure {
+    Uniform,
+    Density(usize),
+    Telescoping,
+}
+
+pub(crate) struct Lift {
+    pub scope: usize,
+    pub target: usize,
+    pub bound: crate::weighted::Bound,
+}
+
+#[derive(Default)]
+struct Probability {
+    measure: Option<Measure>,
+    limits: Vec<Lift>,
+}
+
+pub(crate) fn parse_lift(source: &str) -> Result<(Program, Policy, Measure, Vec<Lift>)> {
+    let mut graph = Program {
+        code: vec![],
+        releases: vec![],
+    };
+    let mut probability = Probability::default();
+    let policy = append_mode(source, &mut graph, true, Some(&mut probability))?;
+    let measure = probability
+        .measure
+        .ok_or("expected a measure for symbolic lift")?;
+    if probability.limits.is_empty() {
+        return Err("expected max_lift or max_lift_robust".into());
+    }
+    Ok((graph, policy, measure, probability.limits))
+}
+
+fn ratio(p: &mut super::Parser, decimal: bool) -> String {
+    let mut value = p.take().text;
+    if p.peek() == "/" || (decimal && p.peek() == ".") {
+        value.push_str(&p.take().text);
+        value.push_str(&p.take().text);
+    }
+    value
+}
+
+fn append_mode(
+    source: &str,
+    graph: &mut Program,
+    arithmetic: bool,
+    mut probability: Option<&mut Probability>,
+) -> Result<Policy> {
     let mut p = parser_mode(source, arithmetic)?;
     let mut policy = Policy::default();
     let mut b = Block {
@@ -338,7 +388,47 @@ fn append_mode(source: &str, graph: &mut Program, arithmetic: bool) -> Result<Po
                     _ => return Err(op.error("coalitions inherit member baselines")),
                 }
             }
-            "max_lift" | "max_lift_robust" | "weights" => {
+            "measure" => {
+                let prob = probability
+                    .as_deref_mut()
+                    .ok_or_else(|| op.error("measure requires raspelc lift"))?;
+                if prob.measure.is_some() {
+                    return Err(op.error("duplicate measure"));
+                }
+                prob.measure = Some(match p.take().text.as_str() {
+                    "uniform" => Measure::Uniform,
+                    "density" => {
+                        let weight = p.expr(&mut b, 0, 0)?;
+                        require(&op, weight.ty, Ty::Int)?;
+                        Measure::Density(weight.id)
+                    }
+                    "telescoping" => Measure::Telescoping,
+                    _ => return Err(op.error("expected uniform, density or telescoping")),
+                });
+            }
+            "max_lift" | "max_lift_robust" => {
+                let prob = probability.as_deref_mut().ok_or_else(|| {
+                    op.error("probability requires a measure; use the weighted finite checker or raspelc lift")
+                })?;
+                let who = p.name()?;
+                let scope = policy.index(&who.text).map_err(|e| who.error(&e))?;
+                let limit = ratio(&mut p, false);
+                let epsilon = if op.text == "max_lift_robust" {
+                    ratio(&mut p, true)
+                } else {
+                    "0".into()
+                };
+                let bound = crate::weighted::bound(&limit, &epsilon)
+                    .ok_or_else(|| op.error("expected limit >= 1 and epsilon in [0, 1)"))?;
+                p.expect("of")?;
+                let target = p.expr(&mut b, 0, 0)?.id;
+                prob.limits.push(Lift {
+                    scope,
+                    target,
+                    bound,
+                });
+            }
+            "weights" => {
                 return Err(
                     op.error("probability requires a measure; use the weighted finite checker")
                 )

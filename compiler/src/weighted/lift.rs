@@ -3,7 +3,7 @@ use super::Cells;
 use num_bigint::BigUint;
 use std::collections::HashMap;
 
-pub(super) struct Bound {
+pub(crate) struct Bound {
     pub limit: (BigUint, BigUint),
     pub epsilon: (BigUint, BigUint),
 }
@@ -39,7 +39,14 @@ impl Bound {
         })
     }
 
-    fn cell(&self, b: &BigUint, h: &BigUint, s: &BigUint, a: &BigUint, e: &BigUint) -> bool {
+    pub(crate) fn cell(
+        &self,
+        b: &BigUint,
+        h: &BigUint,
+        s: &BigUint,
+        a: &BigUint,
+        e: &BigUint,
+    ) -> bool {
         // If H union S covers B, their lift can never exceed one.
         if b + a == h + s {
             return true;
