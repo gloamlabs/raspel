@@ -85,7 +85,10 @@ impl Model {
     }
 
     pub(super) fn check(&self, cells: &[Cell]) -> Result<()> {
-        self.check_weighted(cells, None, &mut 1_000_000)
+        match self.check_weighted(cells, None, &mut 1_000_000, None)? {
+            None => Ok(()),
+            Some(_) => Err("lift limit exceeded"),
+        }
     }
 
     // Temporal weights are transported mass per point at the protected
@@ -95,7 +98,15 @@ impl Model {
         cells: &[Cell],
         weights: Option<&[Nat]>,
         work: &mut usize,
-    ) -> Result<()> {
+        only: Option<usize>,
+    ) -> Result<Option<usize>> {
+        // An index identifies one complete lift rule (scope, target,
+        // baseline, contamination and limit). Only speculative screens
+        // may request a subset. Full validation always passes None.
+        let projections = match only {
+            Some(i) => std::slice::from_ref(self.projections.get(i).ok_or("invalid projection")?),
+            None => &self.projections[..],
+        };
         if weights.is_some_and(|w| self.analysis || w.len() != cells.len()) {
             return Err("invalid temporal measure");
         }
@@ -115,7 +126,7 @@ impl Model {
         let is_count = |i: usize| self.counts.contains(&i);
         let axis = |i| tail.as_ref().filter(|_| is_count(i));
         let mut rules = Rules::default();
-        for p in &self.projections {
+        for p in projections {
             rules.add(p.label, p.target, p.bound.clone(), p.epsilon.clone())?;
         }
         let mut total = Nat::ZERO;
@@ -135,7 +146,7 @@ impl Model {
                 };
             }
             total += &mass;
-            for (rule, p) in rules.limits.iter_mut().zip(&self.projections) {
+            for (rule, p) in rules.limits.iter_mut().zip(projections) {
                 let span = match p.derived {
                     Some(i) => Span(cell.facts[i], cell.facts[i]),
                     None => axes[p.target],
@@ -150,7 +161,13 @@ impl Model {
                 )?;
             }
         }
-        rules.finish(&total, tail.as_ref(), is_count, work)
+        for (i, rule) in rules.limits.into_iter().enumerate() {
+            match rule.finish(&total, axis(rule.target), work) {
+                Err("lift limit exceeded") => return Ok(Some(only.unwrap_or(i))),
+                result => result?,
+            }
+        }
+        Ok(None)
     }
 }
 

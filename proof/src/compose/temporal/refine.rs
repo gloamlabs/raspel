@@ -6,12 +6,13 @@ const HORIZON: u64 = 64;
 pub(super) const LIFT: &str = "lift limit exceeded";
 
 pub(super) struct Window {
-    base: Vec<Table>,
-    conservative: bool,
-    ticks: u64,
+    pub(super) base: Vec<Table>,
+    pub(super) conservative: bool,
+    pub(super) ticks: u64,
     pub(super) exact: u64,
-    releases: Vec<Box<[Cell]>>,
+    pub(super) releases: Vec<Box<[Cell]>>,
     space: usize,
+    pub(super) selective: bool,
 }
 
 impl Window {
@@ -23,6 +24,7 @@ impl Window {
             exact: 0,
             releases: Vec::new(),
             space: MAX_FIELDS,
+            selective: false,
         }
     }
 
@@ -49,8 +51,9 @@ impl Window {
         ticks: u64,
         conservative: &mut bool,
         budget: &mut PlanBudget,
+        selective: bool,
     ) -> Result<(Vec<Table>, Self)> {
-        let (state, window) = if ticks >= HORIZON {
+        let (state, mut window) = if ticks >= HORIZON {
             let base = s.run(
                 s.history.clone(),
                 ticks - HORIZON,
@@ -64,7 +67,11 @@ impl Window {
             // the checkpoint's precision separately from the final precision.
             (state, Self::new(base, prior, HORIZON))
         } else {
-            let window = if let Some(old) = s.window.as_ref().filter(|w| w.releases.is_empty()) {
+            let window = if let Some(old) = s
+                .window
+                .as_ref()
+                .filter(|w| w.selective == selective && w.releases.is_empty())
+            {
                 let total = old.ticks + ticks;
                 let mut prior = old.conservative;
                 let base = s.run(
@@ -81,6 +88,7 @@ impl Window {
             let state = s.run(s.history.clone(), ticks, true, conservative, budget)?;
             (state, window)
         };
+        window.selective = selective;
         Ok((state, window))
     }
 

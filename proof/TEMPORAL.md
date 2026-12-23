@@ -217,9 +217,11 @@ can tighten that bound while preserving all earlier obligations.
   followed by one i64 offset per axis. Version 1 retains the u8 record
   count for up to 64 ordinary records. Version 2 covers longer schedules
   or `AdvanceBy` runs. `AdvanceCompressed` selects at least version 3.
-  `AdvanceAdaptive` selects version 4. Versions 2 through 4 use a u32
-  record count. Record 4 carries a positive u64 tick count and enables
-  bounded adaptive refinement. Record 3 carries a positive u64 tick
+  `AdvanceAdaptive` selects at least version 4. `AdvanceSelective` selects
+  version 5. Versions 2 through 5 use a u32 record count. Record 5 carries
+  a positive u64 tick count and enables [selective replay](SELECTIVE.md).
+  Record 4 carries a positive u64 tick count and enables bounded adaptive
+  refinement. Record 3 carries a positive u64 tick
   count and permits certified conservative compression during that run.
   Record 0 advances once. Record 2 carries a u64 count of at least two
   silent ticks. Record 1 carries a u32 length and an RSPP v2 proof binding

@@ -3,7 +3,7 @@ mod model;
 use model::{kernel, policy, MATCH, SIGNAL, SILENT};
 use raspel::api::{
     certify_temporal,
-    TemporalStep::{AdvanceAdaptive, AdvanceCompressed, Release},
+    TemporalStep::{AdvanceAdaptive, AdvanceCompressed, AdvanceSelective, Release},
 };
 use raspel_proof::{temporal_header, verify_temporal};
 use std::{error::Error, fs, path::PathBuf};
@@ -37,23 +37,37 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("early", 2, 4, false),
         ("safe", 3, 4, true),
         ("long", 1_000_000_000, 4, true),
+        ("selective-early", 2, 5, false),
+        ("selective", 3, 5, true),
+        ("selective-long", 1_000_000_000, 5, true),
     ] {
         let mut proof = plan.proof.clone();
         proof[4] = mode;
         proof[tag] = mode;
-        let step = if mode == 3 {
-            AdvanceCompressed(ticks)
-        } else {
-            AdvanceAdaptive(ticks)
+        let step = match mode {
+            3 => AdvanceCompressed(ticks),
+            4 => AdvanceAdaptive(ticks),
+            _ => AdvanceSelective(ticks),
         };
         proof[tag + 1..tag + 9].copy_from_slice(&ticks.to_le_bytes());
         let steps = [Release(SILENT), step, Release(SIGNAL)];
         match verify_temporal(&p, &k, &steps, &plan.modules, &proof) {
-            Ok(s) if allow => println!(
-                "{name} | {ticks} ticks | ALLOW | {} refined | {} bytes",
-                s.refined_ticks(),
-                proof.len()
-            ),
+            Ok(s) if allow => {
+                println!(
+                    "{name} | {ticks} ticks | ALLOW | {} refined | {} bytes | {} work units | {} reused",
+                    s.refined_ticks(), proof.len(), s.last_admission_work(), s.reused_obligations()
+                );
+                if let Some(dir) = &dir {
+                    fs::write(
+                        dir.join(format!("{name}.json")),
+                        format!(
+                            r#"{{"units":{},"reused":{}}}"#,
+                            s.last_admission_work(),
+                            s.reused_obligations()
+                        ),
+                    )?;
+                }
+            }
             Err("lift limit exceeded") if !allow => println!("{name} | {ticks} ticks | BLOCK"),
             _ => return Err("unexpected refinement decision".into()),
         }

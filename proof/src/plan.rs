@@ -1,4 +1,4 @@
-//! RSPT v1 through v4. The recipient supplies the entire expected schedule and kernel.
+//! RSPT v1 through v5. The recipient supplies the entire expected schedule and kernel.
 //! An untrusted byte stream never selects an update, a policy or a program.
 use crate::{
     compose::{PlanBudget, Precision},
@@ -19,6 +19,8 @@ pub enum TemporalStep<'a> {
     AdvanceCompressed(u64),
     /// Allow bounded replay when a later release fails the lift check.
     AdvanceAdaptive(u64),
+    /// Replay only the protected-prior groups implicated in lift failures.
+    AdvanceSelective(u64),
 }
 
 /// Canonical public header for producers. Validation of the kernel against
@@ -39,15 +41,19 @@ pub fn temporal_header(kernel: &[TransitionRow], schedule: &[TemporalStep<'_>]) 
                 version = version.max(2);
                 n
             }
-            TemporalStep::AdvanceCompressed(0) | TemporalStep::AdvanceAdaptive(0) => {
-                return Err(INVALID)
-            }
+            TemporalStep::AdvanceCompressed(0)
+            | TemporalStep::AdvanceAdaptive(0)
+            | TemporalStep::AdvanceSelective(0) => return Err(INVALID),
             TemporalStep::AdvanceCompressed(n) => {
                 version = version.max(3);
                 n
             }
             TemporalStep::AdvanceAdaptive(n) => {
-                version = 4;
+                version = version.max(4);
+                n
+            }
+            TemporalStep::AdvanceSelective(n) => {
+                version = 5;
                 n
             }
             _ => 1,
@@ -114,8 +120,10 @@ pub fn verify_temporal(
             }
             TemporalStep::AdvanceBy(n)
             | TemporalStep::AdvanceCompressed(n)
+            | TemporalStep::AdvanceSelective(n)
             | TemporalStep::AdvanceAdaptive(n) => {
                 let (tag, precision) = match step {
+                    TemporalStep::AdvanceSelective(_) => (5, Precision::Selective),
                     TemporalStep::AdvanceAdaptive(_) => (4, Precision::Adaptive),
                     TemporalStep::AdvanceCompressed(_) => (3, Precision::Compressed),
                     _ => (2, Precision::Exact),

@@ -116,7 +116,7 @@ fn sliding_checkpoint_and_one_batch_keep_the_same_prior() {
 // Every other secret is independent. This gives a closed-form oracle.
 #[test]
 fn compare_modes_against_analytic_lift_at_64_boundaries() {
-    let mut outcomes = [[0; 4]; 3];
+    let mut outcomes = [[0; 4]; 4];
     for threshold in 1..=8 {
         let denominator = 1u32 << (threshold + 2);
         let p = policy(&format!("{}/{}", denominator + 1, denominator));
@@ -127,7 +127,8 @@ fn compare_modes_against_analytic_lift_at_64_boundaries() {
                 match mode {
                     0 => s.advance_by(0, n),
                     1 => s.advance_compressed(0, n),
-                    _ => s.advance_adaptive(0, n),
+                    2 => s.advance_adaptive(0, n),
+                    _ => s.advance_selective(0, n),
                 }
                 .unwrap();
                 let verdict = release(&mut s, &p, SIGNAL);
@@ -143,7 +144,15 @@ fn compare_modes_against_analytic_lift_at_64_boundaries() {
         }
     }
     eprintln!("[safe, false refusal, unsafe blocked, unsafe allowed] {outcomes:?}");
-    assert_eq!(outcomes, [[36, 0, 28, 0], [8, 28, 28, 0], [36, 0, 28, 0]]);
+    assert_eq!(
+        outcomes,
+        [
+            [36, 0, 28, 0],
+            [8, 28, 28, 0],
+            [36, 0, 28, 0],
+            [36, 0, 28, 0]
+        ]
+    );
 }
 
 #[test]

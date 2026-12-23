@@ -389,6 +389,7 @@ fn portable_plan_pins_kernel_schedule_and_modules_and_checks_every_prefix() {
         match step {
             Advance => mixed.push(0),
             raspel_proof::TemporalStep::AdvanceBy(_)
+            | raspel_proof::TemporalStep::AdvanceSelective(_)
             | raspel_proof::TemporalStep::AdvanceAdaptive(_)
             | raspel_proof::TemporalStep::AdvanceCompressed(_) => unreachable!(),
             Release(source) => {

@@ -228,6 +228,9 @@ fn compressed_robust_decisions_match_complete_path_enumeration() {
                     let mut adaptive = start(&p, &k);
                     adaptive.advance_adaptive(0, 2).unwrap();
                     assert_eq!(adaptive.admit(2, SIGNAL, &c.wasm, &c.proof), expected);
+                    let mut selective = start(&p, &k);
+                    selective.advance_selective(0, 2).unwrap();
+                    assert_eq!(selective.admit(2, SIGNAL, &c.wasm, &c.proof), expected);
                     let mut compressed = start(&p, &k);
                     compressed.advance_compressed(0, 2).unwrap();
                     assert!(compressed.is_conservative());

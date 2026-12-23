@@ -174,6 +174,8 @@ function temporalExample() {
       adaptive: {
         policy: source("policy.rpl"), silent: source("silent.ras"), signal: source("signal.ras"),
         start: file("adaptive/silent.wasm"), end: file("adaptive/signal.wasm"),
+        selective: file("adaptive/selective.rproof"), selectiveEarly: file("adaptive/selective-early.rproof"),
+        selectiveLong: file("adaptive/selective-long.rproof"),
         safe: file("adaptive/safe.rproof"), early: file("adaptive/early.rproof"),
         long: file("adaptive/long.rproof"), coarse: file("adaptive/coarse.rproof"),
       },
@@ -246,13 +248,21 @@ for (const engine of [chromium, webkit]) {
         return verifyTemporalPlan(p.policy, kernel, steps, new Uint8Array(proof)).then(() => true, () => false)
       }
       return [
+        await run(p.selective, 3n, "advanceSelective"),
+        await run(p.selectiveLong, 1_000_000_000n, "advanceSelective"),
+        await run(p.selectiveEarly, 2n, "advanceSelective"),
+        await run(p.selective, 3n), await run(p.safe, 3n, "advanceSelective"),
+        await run(p.selective, 0n, "advanceSelective"),
         await run(p.safe, 3n), await run(p.long, 1_000_000_000n),
         await run(p.early, 2n), await run(p.coarse, 3n, "advanceCompressed"),
         await run(p.safe, 3n, "advanceCompressed"), await run(p.safe, 2n),
         await run(p.safe, 0n), await run(p.safe, 3n + (1n << 64n)), await run(p.safe, 3),
       ]
     }, plan.adaptive)
-    assert.deepEqual(adaptive, [true, true, false, false, false, false, false, false, false])
+    assert.deepEqual(adaptive, [
+      true, true, false, false, false, false,
+      true, true, false, false, false, false, false, false, false,
+    ])
     const temporal = await left.evaluate(async p => {
       const { verifyTemporalPlan, verifiedModule } = await import("/proof.js")
       const kernel = [

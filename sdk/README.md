@@ -169,6 +169,8 @@ To allow [certified conservative compression](../proof/COMPRESSION.md), pin `{ k
 
 For [adaptive precision](../proof/REFINEMENT.md), use `{ kind: "advanceAdaptive", ticks: 3n }` with an RSPT v4 proof. The positive u64 tick count is pinned. The verifier can recompute up to 64 recent ticks without further widening if a lift check fails. Earlier disclosures remain covered even when they predate the replay window. An inconclusive check rejects the promise.
 
+For [selective precision](../proof/SELECTIVE.md), use `{ kind: "advanceSelective", ticks: 3n }` with an RSPT v5 proof. This mode retries lift failures by replaying the affected groups of historical tables. The worker checks every rule on the combined result. Modes and counts are part of the expected schedule. The browser demo at `refinement.html` compares the three modes on one fixed policy.
+
 The promise resolves to `undefined` on success. It returns no executable and leaves IndexedDB unchanged. Keep execution and persistent admission in the trusted host. Errors, wrong worker responses and timeouts must block release. The browser transport caps the combined policy, kernel, expected sources, modules and proof at 1 MiB.
 
 To try the interactive example, run these commands from the repository root after installing SDK dependencies and the Rust Wasm target.

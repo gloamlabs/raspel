@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src 'self'; connect-src 'self'">
-<title>Raspel · Adaptive precision</title>
+<title>Raspel · Selective precision</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0 auto;background:#f6f4ef;color:#15171a;width:min(90%,870px);padding:5vh 0;font:16px/1.5 system-ui,sans-serif}
@@ -27,15 +27,21 @@ figure{margin:32px 0 20px}
 #refined{width:25%;background:#217252}
 b{text-align:right;font-variant-numeric:tabular-nums}
 figcaption{margin-top:12px}
-output{margin:24px 0 8px;display:grid;grid-template-columns:1fr 1fr;gap:14px;font-weight:600;font-size:20px;letter-spacing:-.025em}
+output{margin:24px 0 8px;display:grid;grid-template-columns:repeat(3,1fr);gap:14px;font-weight:600;font-size:20px;letter-spacing:-.025em}
 output span{border-top:1px solid #cecec9;padding:14px 0}
 [data-state=pass]{color:#176241}
 [data-state=blocked]{color:#ac381d}
+#work h2{font-size:22px;letter-spacing:-.03em;margin:20px 0 6px}
+#work .row{margin:9px 0}
+#work .track{height:14px}
+#work .track:after{display:none}
+#work .bar{background:#37393b}
+#work #targeted{background:#217252}
 footer{border-top:1px solid #cecec9;padding-top:12px;margin-top:32px}
 a{color:inherit}
 @media(max-width:620px){nav span{width:100%}nav button{padding:7px;flex:auto}.row{grid-template-columns:83px 1fr 68px;gap:8px;font-size:14px}output{font-size:16px;grid-template-columns:1fr;gap:0}output span{padding:9px 0}}
 </style>
-<header><mark aria-hidden="true"></mark>Raspel <small>Adaptive precision</small></header>
+<header><mark aria-hidden="true"></mark>Raspel <small>Selective precision</small></header>
 <main>
 <h1>Can the shop see this signal?</h1>
 <p>A signal is linked to an earlier secret. That link weakens with each update. The policy allows an answer only if it raises the probability of any secret value by at most 3.125% relative to its prior.</p>
@@ -43,13 +49,19 @@ a{color:inherit}
 <button>2 ticks</button><button>3 ticks</button><button>1 billion ticks</button></nav>
 <figure>
 <div class="row">Compressed<div class="track"><div class="bar"></div></div><b>+12.5%</b></div>
-<div class="row">Adaptive<div class="track"><div id="refined" class="bar"></div></div><b id="bound"></b></div>
-<figcaption>Calculated upper bounds for this model. The black line marks the policy limit. The browser checks each plan independently in WebAssembly.</figcaption>
+<div class="row">Refined<div class="track"><div id="refined" class="bar"></div></div><b id="bound"></b></div>
+<figcaption>The black line marks the policy limit. Both replay methods give the same refined bound here. WebAssembly checks all three plans locally.</figcaption>
 </figure>
-<output aria-live="polite"><span id="coarse"></span><span id="adaptive"></span></output>
+<output aria-live="polite"><span id="coarse"></span><span id="adaptive"></span><span id="selective"></span></output>
 <p id="why"></p>
+<figure id="work" hidden>
+<h2 id="saving"></h2>
+<div class="row">Adaptive<div class="track"><div class="bar"></div></div><b id="fullUnits"></b></div>
+<div class="row">Selective<div class="track"><div id="targeted" class="bar"></div></div><b id="lessUnits"></b></div>
+<figcaption id="explain"></figcaption>
+</figure>
 </main>
-<footer>Synthetic data · Local verification · RSPT v3 and v4 <a href="compression.html">Explore compression →</a></footer>
+<footer>Synthetic data · Local verification · RSPT v3–v5 <a href="compression.html">Explore compression →</a></footer>
 <script type="module">
 import {verifyTemporalPlan} from "./proof.js"
 const el = id => document.getElementById(id)
@@ -75,22 +87,24 @@ try {
   const first=await release("silent"), last=await release("signal")
   async function select(i) {
     buttons.forEach((b,n)=>{b.disabled=true;b.setAttribute("aria-pressed",String(i===n))})
+    el("work").hidden=true
     const ticks=[2n,3n,1_000_000_000n][i]
     el("bound").textContent=i===0?"+6.25%":"+3.125%"
     el("refined").style.width=i===0?"50%":"25%"
     el("refined").style.background=i===0?"#db4926":"#217252"
     el("why").textContent=[
-      "Even the exact calculation exceeds the limit after two ticks. Both plans should be blocked.",
+      "Even the exact calculation exceeds the limit after two ticks. All three plans should be blocked.",
       "Recomputing the final two ticks brings the bound down to the exact limit. Equality is allowed.",
       "The older checkpoint still covers many histories. Recomputing two ticks is enough to prove the limit, even though the true increase is smaller."
     ][i]
-    for (const id of ["coarse","adaptive"]) {
+    for (const id of ["coarse","adaptive","selective"]) {
       el(id).textContent="Verifying…"
       el(id).dataset.state=""
     }
     for(const [id,title,kind,file] of [
       ["coarse","Compressed","advanceCompressed",["coarse-early","coarse","coarse-long"][i]],
-      ["adaptive","Adaptive","advanceAdaptive",["early","safe","long"][i]]
+      ["adaptive","Adaptive","advanceAdaptive",["early","safe","long"][i]],
+      ["selective","Selective","advanceSelective",["selective-early","selective","selective-long"][i]]
     ]){
       try {
         const proof=await read(file+".rproof")
@@ -101,6 +115,19 @@ try {
         el(id).textContent=title+" · Blocked"
         el(id).dataset.state="blocked"
       }
+    }
+    if(i && el("adaptive").dataset.state==="pass" && el("selective").dataset.state==="pass"){
+      try {
+        const full=JSON.parse(await source(i===1?"safe.json":"long.json"))
+        const less=JSON.parse(await source(i===1?"selective.json":"selective-long.json"))
+        const ratio=less.units/full.units
+        el("saving").textContent=((1-ratio)*100).toFixed(1)+"% fewer work units for the final answer"
+        el("targeted").style.width=(ratio*100)+"%"
+        el("fullUnits").textContent=full.units.toLocaleString("en-US")
+        el("lessUnits").textContent=less.units.toLocaleString("en-US")
+        el("explain").textContent="Selective replay reused "+less.reused+" historical tables. These counts come from the Rust verifier when the demo was built. They measure work on the final release and exclude the initial certificate check."
+        el("work").hidden=false
+      } catch { /* Missing display data cannot affect either verdict. */ }
     }
     buttons.forEach(b=>{b.disabled=false})
   }

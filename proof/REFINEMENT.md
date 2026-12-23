@@ -169,8 +169,8 @@ whether the active proof still relies on widened history.
 
 Portable schedules use `TemporalStep::AdvanceAdaptive(ticks)`. RSPT v4
 uses the v2 record count layout and tag 4 with a positive little-endian
-u64 count. A schedule containing tag 4 selects v4 even if it also uses
-older record types. The verifier pins the mode and count. The producer
+u64 count. A schedule with tag 4 and no [selective run](SELECTIVE.md) uses v4.
+A selective run selects v5. The verifier pins the mode and count. The producer
 cannot choose the replay depth, inject a checkpoint or assert a verdict.
 
 The [browser SDK](../sdk/README.md#check-a-temporal-plan) uses the same

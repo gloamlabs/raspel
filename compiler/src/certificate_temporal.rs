@@ -22,8 +22,10 @@ pub fn certify_temporal(
             TemporalStep::Advance => proof.push(0),
             TemporalStep::AdvanceBy(n)
             | TemporalStep::AdvanceCompressed(n)
+            | TemporalStep::AdvanceSelective(n)
             | TemporalStep::AdvanceAdaptive(n) => {
                 proof.push(match step {
+                    TemporalStep::AdvanceSelective(_) => 5,
                     TemporalStep::AdvanceAdaptive(_) => 4,
                     TemporalStep::AdvanceCompressed(_) => 3,
                     _ => 2,

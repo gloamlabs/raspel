@@ -84,6 +84,7 @@ export interface TransitionRow {
 export type TemporalStep = { readonly kind: "advance" } |
   { readonly kind: "advanceBy", readonly ticks: bigint } |
   { readonly kind: "advanceCompressed", readonly ticks: bigint } |
+  { readonly kind: "advanceSelective", readonly ticks: bigint } |
   { readonly kind: "advanceAdaptive", readonly ticks: bigint } |
   { readonly kind: "release", readonly program: string, readonly wasm: Uint8Array }
 
@@ -144,8 +145,9 @@ export async function verifyTemporalPlan(
   const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
   for (const step of steps) {
     if (step.kind === "advance") { byte(0); continue }
-    if (step.kind === "advanceBy" || step.kind === "advanceCompressed" || step.kind === "advanceAdaptive") {
-      const tag = step.kind === "advanceAdaptive" ? 4 : step.kind === "advanceCompressed" ? 3 : 2
+    if (step.kind === "advanceBy" || step.kind === "advanceCompressed" ||
+        step.kind === "advanceAdaptive" || step.kind === "advanceSelective") {
+      const tag = { advanceBy: 2, advanceCompressed: 3, advanceAdaptive: 4, advanceSelective: 5 }[step.kind]
       const ticks = step.ticks
       if (typeof ticks !== "bigint" || ticks < (tag === 2 ? 2n : 1n) || ticks > 0xffffffffffffffffn) invalid()
       byte(tag)

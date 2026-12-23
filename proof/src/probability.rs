@@ -184,7 +184,7 @@ impl Limit {
         }
     }
 
-    fn finish(&self, total: &Nat, tail: Option<&Tail>, work: &mut usize) -> Result<()> {
+    pub(super) fn finish(&self, total: &Nat, tail: Option<&Tail>, work: &mut usize) -> Result<()> {
         let extra = total * &self.epsilon.0;
         for group in self.groups.values() {
             let edges: Vec<_> = group.edges.iter().copied().collect();

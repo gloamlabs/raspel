@@ -4,6 +4,7 @@
 mod envelope;
 mod kernel;
 mod refine;
+mod selective;
 use super::{
     intern, intersects, Builder, Cell, Result, Span, Summary, MAX_CELLS, MAX_FIELDS, MAX_PAIRS,
 };
@@ -21,6 +22,7 @@ pub(crate) enum Precision {
     Exact,
     Compressed,
     Adaptive,
+    Selective,
 }
 
 const MAX_WORK: usize = 64_000_000;
@@ -228,6 +230,8 @@ pub struct TemporalSession {
     window: Option<Window>,
     epoch: u64,
     revision: u64,
+    last_work: usize,
+    reused: usize,
 }
 
 impl TemporalSession {
@@ -268,6 +272,8 @@ impl TemporalSession {
             window: None,
             epoch: 0,
             revision: 0,
+            last_work: 0,
+            reused: 0,
         })
     }
 
@@ -277,7 +283,19 @@ impl TemporalSession {
         self.conservative
     }
 
-    /// Ticks replayed without new widening in the active adaptive window.
+    /// Metered temporal work of the last successful admission, excluding
+    /// the independent machine certificate. Zero before the first admit.
+    pub fn last_admission_work(&self) -> usize {
+        self.last_work
+    }
+
+    /// Historical candidate tables carried through the last successful
+    /// admission without replay. Zero if the admission needed no selection.
+    pub fn reused_obligations(&self) -> usize {
+        self.reused
+    }
+
+    /// Ticks replayed without new widening in the most recently refined group.
     /// A zero value means no successful refinement is retained.
     pub fn refined_ticks(&self) -> u64 {
         self.window.as_ref().map_or(0, |w| w.exact)
@@ -341,17 +359,28 @@ impl TemporalSession {
         self.check_revision(expected)?;
         let revision = expected.checked_add(1).ok_or(LIMIT)?;
         let next = candidate(&self.template.policy, program, module, proof)?;
-        let (history, conservative, depth) = match self.release(&self.history, &next.cells, budget)
+        let before = budget.work;
+        let mut reused = 0;
+        let (history, conservative, depth) = if let Some(window) = self
+            .window
+            .as_ref()
+            .filter(|w| w.selective && self.conservative)
         {
-            Ok(history) => (history, self.conservative, self.refined_ticks()),
-            Err(refine::LIFT) if self.conservative => {
-                let Some(window) = self.window.as_ref() else {
-                    return Err(refine::LIFT);
-                };
-                window.retry(self, &next.cells, budget)?
+            window.select(self, &next.cells, budget, &mut reused)?
+        } else {
+            match self.release(&self.history, &next.cells, budget) {
+                Ok(history) => (history, self.conservative, self.refined_ticks()),
+                Err(refine::LIFT) if self.conservative => {
+                    let Some(window) = self.window.as_ref() else {
+                        return Err(refine::LIFT);
+                    };
+                    window.retry(self, &next.cells, budget)?
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
         };
+        self.last_work = before - budget.work;
+        self.reused = reused;
         if let Some(window) = &mut self.window {
             window.exact = depth;
             if !window.record(next.cells) {
@@ -371,6 +400,16 @@ impl TemporalSession {
         budget: &mut PlanBudget,
     ) -> Result<Vec<Table>> {
         let mut work = Work::default();
+        let history = self.partition(previous, cells, &mut work)?;
+        let verdict = self.validate(&history, &mut work);
+        // A failed lift check can trigger a retry. Charge its work too.
+        budget.charge(work)?;
+        verdict?;
+        Ok(history)
+    }
+
+    // Produce candidate tables only. No caller may commit before validation.
+    fn partition(&self, previous: &[Table], cells: &[Cell], work: &mut Work) -> Result<Vec<Table>> {
         let mut history = Vec::new();
         for old in previous {
             let mut out = Table::new();
@@ -390,17 +429,13 @@ impl TemporalSession {
                     for (i, label) in then.labels.iter_mut().enumerate() {
                         *label = intern(&mut labels[i], (*label, cell.labels[i]));
                     }
-                    accumulate(&mut out, cut, then, weight.clone(), &mut work)?;
+                    accumulate(&mut out, cut, then, weight.clone(), work)?;
                 }
             }
             normalize(&mut out, mass(old))?;
             history.push(out);
         }
         compact(&mut history)?;
-        let verdict = self.validate(&history, &mut work);
-        // A failed lift check can trigger a retry. Charge its work too.
-        budget.charge(work)?;
-        verdict?;
         Ok(history)
     }
 
@@ -442,6 +477,16 @@ impl TemporalSession {
         )
     }
 
+    /// Replay only groups implicated by a later conservative lift failure.
+    pub fn advance_selective(&mut self, expected: u64, ticks: u64) -> Result<()> {
+        self.advance_metered(
+            expected,
+            ticks,
+            Precision::Selective,
+            &mut PlanBudget::default(),
+        )
+    }
+
     pub(crate) fn advance_metered(
         &mut self,
         expected: u64,
@@ -457,8 +502,14 @@ impl TemporalSession {
         let epoch = self.epoch.checked_add(ticks).ok_or(LIMIT)?;
         let mut conservative = self.conservative;
         let (history, window) = match precision {
-            Precision::Adaptive => {
-                let (state, replay) = Window::advance(self, ticks, &mut conservative, budget)?;
+            Precision::Adaptive | Precision::Selective => {
+                let (state, replay) = Window::advance(
+                    self,
+                    ticks,
+                    &mut conservative,
+                    budget,
+                    matches!(precision, Precision::Selective),
+                )?;
                 (state, Some(replay))
             }
             _ => (
@@ -482,11 +533,23 @@ impl TemporalSession {
 
     fn run(
         &self,
+        state: Vec<Table>,
+        remaining: u64,
+        compress: bool,
+        conservative: &mut bool,
+        budget: &mut PlanBudget,
+    ) -> Result<Vec<Table>> {
+        self.run_selected(state, remaining, compress, conservative, budget, None)
+    }
+
+    fn run_selected(
+        &self,
         mut state: Vec<Table>,
         mut remaining: u64,
         compress: bool,
         conservative: &mut bool,
         budget: &mut PlanBudget,
+        focus: Option<&selective::Focus>,
     ) -> Result<Vec<Table>> {
         if remaining == 0 {
             return Ok(state);
@@ -498,7 +561,7 @@ impl TemporalSession {
         let mut period = 0;
         while remaining > 0 {
             budget.ticks = budget.ticks.checked_sub(1).ok_or(LIMIT)?;
-            state = self.tick(&state, budget, compress, conservative)?;
+            state = self.tick(&state, budget, compress, conservative, focus)?;
             remaining -= 1;
             period += 1;
             if state == anchor {
@@ -518,11 +581,18 @@ impl TemporalSession {
         budget: &mut PlanBudget,
         compress: bool,
         conservative: &mut bool,
+        focus: Option<&selective::Focus>,
     ) -> Result<Vec<Table>> {
         let mut work = Work::default();
         let mut history = Vec::new();
         let mut fresh = Table::new();
         for (i, old) in previous.iter().enumerate() {
+            // Always generate the next current law. Its predecessor only
+            // joins the replay as history if its protected prior is selected.
+            let retain = match focus {
+                Some(f) if i + 1 == previous.len() => f.contains(old, &mut work)?,
+                _ => true,
+            };
             let mut out = Table::new();
             for (pair, weight) in old {
                 for edge in &self.kernel.edges {
@@ -540,12 +610,17 @@ impl TemporalSession {
                         };
                         accumulate(&mut fresh, image.clone(), current, mass.clone(), &mut work)?;
                     }
-                    accumulate(&mut out, image, pair.restrict(&cut)?, mass, &mut work)?;
+                    if retain {
+                        accumulate(&mut out, image, pair.restrict(&cut)?, mass, &mut work)?;
+                    }
                 }
             }
             let expected = mass(old) * self.kernel.scale;
             if i + 1 == previous.len() {
                 normalize(&mut fresh, expected.clone())?;
+            }
+            if !retain {
+                continue;
             }
             normalize(&mut out, expected)?;
             // Only historical tables can be replaced. The current table
@@ -568,22 +643,33 @@ impl TemporalSession {
     }
 
     fn validate(&self, history: &[Table], work: &mut Work) -> Result<()> {
+        for table in history {
+            if self.failed_rule(table, work, None)?.is_some() {
+                return Err(refine::LIFT);
+            }
+        }
+        Ok(())
+    }
+
+    fn failed_rule(
+        &self,
+        table: &Table,
+        work: &mut Work,
+        only: Option<usize>,
+    ) -> Result<Option<usize>> {
         let model = self
             .template
             .model
             .as_ref()
             .ok_or("missing temporal measure")?;
-        for table in history {
-            let mut cells = Vec::with_capacity(table.len());
-            let mut weights = Vec::with_capacity(table.len());
-            for (pair, weight) in table {
-                cells.push(pair.then.clone());
-                weights.push(weight.clone());
-            }
-            self.template.check_classes(&cells)?;
-            model.check_weighted(&cells, Some(&weights), &mut work.projections)?;
+        let mut cells = Vec::with_capacity(table.len());
+        let mut weights = Vec::with_capacity(table.len());
+        for (pair, weight) in table {
+            cells.push(pair.then.clone());
+            weights.push(weight.clone());
         }
-        Ok(())
+        self.template.check_classes(&cells)?;
+        model.check_weighted(&cells, Some(&weights), &mut work.projections, only)
     }
 }
 
