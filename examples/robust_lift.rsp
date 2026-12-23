@@ -1,0 +1,11 @@
+# Independent bits under the declared distribution.
+# Joint contamination can push lift to 9/4, above the robust limit of 2.
+worlds       a b c d
+weights      1 2 2 4
+view secret  0 1 0 1
+view signal  0 0 1 1
+
+observer reader budget 1
+  allow signal
+  max_lift secret 1
+  max_lift_robust secret 2 1/2

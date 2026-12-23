@@ -52,6 +52,7 @@ Each release must pass every applicable check for the declared observers and gro
 | `budget` | In each initial cell, the number of possible transcripts must stay at or below two raised to the integer budget. |
 | `preserve` | Every originally possible value of each listed target must remain possible. To preserve pairs, declare one view of the pairs. This rule does not bound changes in probabilities. |
 | `max_lift` | Bound each target posterior relative to its probability in the initial cell. The limit is an integer or a rational such as `3/2`, at least one. |
+| `max_lift_robust` | Check the lift limit under every [allowed perturbation of the weights](robust-lift.md). |
 
 The report gives the worst split of a current cell as `step`, the worst cumulative cost from the original baseline as `total`, and the increase in that total as `delta`. All three are measured in bits. A step can have positive cost with zero delta. Logs are for display. The budget decision uses integer counts.
 

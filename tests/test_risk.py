@@ -7,7 +7,7 @@ from unittest import TestCase
 
 from check import join
 from raspel import Model, initialize, run
-from risk import measure
+from risk import measure, robust_violation
 from test_core import partitions
 
 
@@ -96,3 +96,70 @@ class Probabilities(TestCase):
                 Model(src)
         with self.assertRaises(ValueError):
             measure((1, 1), (0, 1), (0, 0), (0, 1))
+
+
+class RobustLift(TestCase):
+    def test_normalization_scale_and_inclusive_limit(self):
+        b, h = (0, 0), (0, 1)
+        for scale in (1, 10, 10**30):
+            args = ((scale, scale), b, h, h)
+            self.assertEqual(robust_violation(*args, F(7, 2), F(1, 2)), (0, 4))
+            self.assertIsNone(robust_violation(*args, 4, F(1, 2)))
+            self.assertIsNotNone(robust_violation(*args, 2, F(1, 10**30)))
+
+    def test_mixed_contamination_beats_all_vertices(self):
+        model = Model((ROOT / "examples/robust_lift.rsp").read_text())
+        b, h, s = model.initial["reader"], model.views["signal"], model.views["secret"]
+        w = model.weights
+        # Independently enumerate all ways of adding nine units of mass.
+        def lift(delta):
+            return measure(tuple(x+y for x, y in zip(w, delta)), b, h, s).lift
+
+        self.assertEqual(max(lift(d) for d in product((0, 9), repeat=4) if sum(d) == 9), 2)
+        peak = max(lift(d) for d in product(range(10), repeat=4) if sum(d) == 9)
+        self.assertEqual(peak, F(9, 4))
+        self.assertIsNone(robust_violation(w, b, h, s, peak, F(1, 2)))
+        self.assertIsNotNone(robust_violation(w, b, h, s, peak - F(1, 10**20), F(1, 2)))
+        state, ok, report = model.evaluate(model.initial, ("signal", ["reader"]))
+        self.assertFalse(ok)
+        self.assertEqual(state, model.initial)
+        self.assertIn("DENY max_lift_robust secret", report)
+
+    def test_global_mass_can_concentrate_in_a_rare_baseline(self):
+        args = ((1, 1, 98), (0, 0, 1), (0, 1, 2), (0, 1, 1))
+        self.assertEqual(robust_violation(*args, 101, F(1, 2)), (0, 102))
+        self.assertIsNone(robust_violation(*args, 102, F(1, 2)))
+
+    def test_zero_matches_nominal_on_all_three_world_partitions(self):
+        for b, x, s in product(partitions(3), repeat=3):
+            args = ((1, 2, 4), b, join(b, x), s)
+            lift = measure(*args).lift
+            self.assertIsNone(robust_violation(*args, lift, 0))
+            if lift > 1:
+                self.assertIsNotNone(robust_violation(*args, (1 + lift) / 2, 0))
+
+    def test_robust_coalition_survives_reopen_and_denial(self):
+        source = NOISY.replace("max_lift home 3/2", "max_lift_robust home 8/5 0.01")
+        with TemporaryDirectory() as folder:
+            db = Path(folder) / "robust.sqlite"
+            initialize(db, source)
+            self.assertTrue(run(db, ("first", ["meter"]))[0])
+            before = run(db)
+            ok, report = run(db, ("second", ["display"]))
+            self.assertFalse(ok)
+            self.assertEqual(report.count("DENY"), 1)
+            self.assertIn("DENY max_lift_robust home", report)
+            self.assertEqual(before, run(db))
+
+    def test_exact_inputs_and_invalid_policies(self):
+        template = RARE.rstrip().replace("max_lift member 2", "max_lift_robust member 1000 ")
+        for suffix in ("", "1", "-1", "1/0", "4/3", "nan", "1e-3", "0 0",
+                       "0\nmax_lift_robust member 1000 0"):
+            with self.assertRaises(ValueError):
+                Model(template + suffix)
+        with self.assertRaises(ValueError):
+            Model(template.replace("weights", "#weights") + "0")
+        with self.assertRaises(ValueError):
+            robust_violation((1,), (0,), (0,), (0,), 1, 0.1)
+        m = Model(template + "0.0000000000000000000001")
+        self.assertFalse(m.evaluate(m.initial, ("badge", ["reader"]))[1])

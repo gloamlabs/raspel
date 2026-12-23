@@ -11,7 +11,7 @@ import sqlite3
 import sys
 
 from check import branches, declarations, join, split
-from risk import measure
+from risk import measure, robust_violation
 
 
 @dataclass
@@ -23,6 +23,7 @@ class Scope:
     allow: list = field(default_factory=list)
     preserve: list = field(default_factory=list)
     limits: dict = field(default_factory=dict)
+    robust_limits: dict = field(default_factory=dict)
     retain: list = field(default_factory=list)
 
 
@@ -56,16 +57,27 @@ def parse_model(source, *, input_types=None):
                     current.retain.append((int(digits), args[3]))
                     continue
             raise ValueError(f"line {line} expected retain <positive u32> values of <view>")
-        if current and op == "max_lift" and len(args) == 2:
-            target, bound = args
+        if current and op in ("max_lift", "max_lift_robust"):
+            robust = op == "max_lift_robust"
+            if len(args) != (3 if robust else 2):
+                raise ValueError(f"line {line} invalid {op} arguments")
+            target, bound = args[:2]
             if weights is None:
-                raise ValueError(f"line {line} max_lift requires explicit weights")
-            if (target in views and target not in current.limits
-                    and re.fullmatch(r"[1-9][0-9]*(?:/[1-9][0-9]*)?", bound)
-                    and Fraction(bound) >= 1):
-                current.limits[target] = Fraction(bound)
-                continue
-            raise ValueError(f"line {line} expected a unique target and a ratio >= 1")
+                raise ValueError(f"line {line} {op} requires explicit weights")
+            limits = current.robust_limits if robust else current.limits
+            if (target not in views or target in limits
+                    or not re.fullmatch(r"[1-9][0-9]*(?:/[1-9][0-9]*)?", bound)
+                    or Fraction(bound) < 1):
+                raise ValueError(f"line {line} expected a unique target and a ratio >= 1")
+            if robust:
+                token = args[2]
+                if (not re.fullmatch(r"[0-9]+(?:/[1-9][0-9]*|[.][0-9]+)?", token)
+                        or not 0 <= Fraction(token) < 1):
+                    raise ValueError(f"line {line} expected epsilon in [0, 1)")
+                limits[target] = (Fraction(bound), Fraction(token))
+            else:
+                limits[target] = Fraction(bound)
+            continue
         raise ValueError(f"line {line} invalid scope or view: {' '.join(words)}")
     if not scopes:
         raise ValueError("expected at least one observer")
@@ -179,6 +191,14 @@ class Model:
                                f"{risk.prior} -> {risk.posterior} | "
                                f"information {risk.information:.6f} bits | "
                                f"guess {risk.guess_before} -> {risk.guess_after}")
+            for v, (limit, epsilon) in scope.robust_limits.items():
+                violation = robust_violation(self.weights, base, new, self.views[v], limit, epsilon)
+                if violation is not None:
+                    index, lift = violation
+                    errors.append(f"max_lift_robust {v} exceeds {limit} at "
+                                  f"{self.worlds[index]} (lift {lift}, epsilon {epsilon})")
+                else:
+                    details.append(f"  {v} | robust lift <= {limit} | epsilon {epsilon}")
             decision = "DENY " + " | ".join(errors) if errors else "PASS"
             lines.append(f"{scope.name} | step {log2(step):.3f} | "
                          f"total {log2(count):.3f}/{scope.budget} bits | "
