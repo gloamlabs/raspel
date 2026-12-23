@@ -1,0 +1,3 @@
+input rest: Int;
+input pay: Int;
+reveal rest + pay >= 33000 to lender;

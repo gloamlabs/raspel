@@ -16,7 +16,7 @@ use super::{
     policy::{Policy, Scope},
     Program, Result, Ty,
 };
-use crate::runtime::bounded::thresholds;
+use crate::runtime::bounded::{laminar, thresholds};
 use std::{
     collections::HashSet,
     env,
@@ -873,6 +873,9 @@ pub(crate) fn verify_using(
         if let Some(decision) = thresholds::verify(program, policy, output)? {
             return Ok(decision);
         }
+        if let Some(decision) = laminar::verify(program, policy, output)? {
+            return Ok(decision);
+        }
     }
     let problem = Problem {
         program,
@@ -1008,6 +1011,9 @@ pub fn refines_history(
             return Ok(split);
         }
         if let Some(split) = thresholds::refines(program, policy, prior, verbose)? {
+            return Ok(split);
+        }
+        if let Some(split) = laminar::refines(program, policy, prior, verbose)? {
             return Ok(split);
         }
     }

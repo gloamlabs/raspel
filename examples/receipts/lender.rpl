@@ -1,0 +1,10 @@
+input rest: Int;
+input pay: Int;
+assume rest >= 0 && rest <= 1000000000;
+assume pay >= 0 && pay <= 1000000000;
+assume rest + pay <= 1000000000;
+observer lender budget unlimited;
+allow lender rest;
+allow lender pay;
+retain lender 1000 values of rest + pay;
+retain lender 5000 values of pay;

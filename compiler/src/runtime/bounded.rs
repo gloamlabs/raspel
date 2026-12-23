@@ -1,6 +1,7 @@
 //! Finite-state sufficient statistic for deterministic releases and a
 //! time-homogeneous, total, possibly nondeterministic transition relation.
 mod domain;
+pub(crate) mod laminar;
 mod mask;
 mod snapshot;
 pub(crate) mod thresholds;

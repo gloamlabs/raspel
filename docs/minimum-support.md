@@ -62,6 +62,16 @@ The compiler can thus classify a whole gap from its endpoints. It skips illegal 
 
 Independent inputs can be factored out if neither assumptions nor observed columns couple them to the protected integer. The compiler proves the whole domain nonempty before using that factorization. It falls back when the product of the cut count and per-row work exceeds two million. It never estimates the minimum from random samples.
 
+### Sums of bounded parts
+
+A floor on a total and on one of its parts needs two inputs: `retain lender 1000 values of rest + pay;` with `rest` and `pay` each bounded. The interval path above needs one input, and the quantified path stops at 64. The [laminar checker](../compiler/src/runtime/bounded/laminar.rs) decides this shape over mathematical integers without a solver, for any count.
+
+It applies when every input is an `Int` with both bounds inside signed 64-bit literals, every assumption, prior fact, permission and observation is a comparison of a sum of inputs (each coefficient 1, or each -1) with a literal, possibly negated, and every floor targets such a sum. The summed sets must be *laminar*: any two are disjoint or one contains the other. A balance with some named parts, or parts of parts, qualifies. Two overlapping sums such as `a + b` and `b + c` do not, and go to the other paths.
+
+Children in the laminar tree partition their parent. Each comparison is constant on one interval of its own sum, so the checker cuts every sum at its literals and visits each product of intervals. Inside a product the reachable values of each sum are a contiguous range: propagate ranges from the parts up to each total, then back down, subtracting the siblings' ranges. A view is a union of products with the same answers, and the floor counts the union of their ranges. A product with an empty range is unreachable and skipped, which also proves the whole domain nonempty. Authority is accepted when an observation equals a permitted or known comparison, or its sum is exactly a disjoint union of permitted sums. Anything else is left to the other paths, as is work above 16 million set visits.
+
+Run `cargo test --manifest-path compiler/Cargo.toml --locked --test laminar` to compare against exhaustive enumeration on 5,000 random policies, the signed 64-bit edges and a session that keeps its history after a denial. The [receipt example](../examples/receipts) shows the motivating case.
+
 ### General symbolic check
 
 For $k\ge2$ a violation exists exactly when one reachable cell can be covered by at most $k-1$ target labels. Choose some legal representative $x$ and make its own target value the first label. The solver searches for
