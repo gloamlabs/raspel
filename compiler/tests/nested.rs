@@ -192,6 +192,12 @@ fn bounded_inputs_can_have_a_sum_beyond_i64() {
 fn unsupported_inputs_do_not_silently_pass() {
     assert!(check("allow r x+y; allow r y+z;", "x+y >= 2").is_err());
     assert!(check("allow r x;", "2*x >= 2").is_err());
+    // The first coefficient is exactly i128::MIN. The second exceeds
+    // i128::MAX. Both must abstain even with overflow checks enabled.
+    for factor in [-2, 2] {
+        let expr = format!("x * -9223372036854775808 * -9223372036854775808 * {factor} >= 0");
+        assert!(check("allow r x;", &expr).unwrap_err().contains("fragment"));
+    }
     assert!(check("allow r x;", "x*y >= 2").is_err());
     assert!(check("allow r x; assume x != 2;", "x >= 2").is_err());
     assert!(strict(
