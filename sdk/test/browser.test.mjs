@@ -119,15 +119,18 @@ test("masked disclosures agree with exhaustive finite observation classes", asyn
   }
 })
 
-function certifiedExample(program) {
+function certifiedExample(program, mode = "", policy = "") {
   const tmp = mkdtempSync(join(tmpdir(), "raspel-proof-"))
   try {
     const dir = join(tmp, "bundle")
     const source = join(tmp, "step.ras")
+    const contract = mode ? join(tmp, "policy.rpl") : "../examples/fees/fees.rpl"
+    if (mode) writeFileSync(contract, policy)
     writeFileSync(source, program)
     execFileSync("cargo", ["run", "--locked", "--quiet", "--manifest-path", "../compiler/Cargo.toml",
-      "--", "certify", "../examples/fees/fees.rpl", source, "-o", dir],
+      "--", "certify", ...(mode ? [mode] : []), contract, source, "-o", dir],
       { cwd: new URL("../", import.meta.url), env: { ...process.env, RASPEL_Z3: join(tmp, "no-z3") } })
+    if (mode === "--analysis") return [...readFileSync(join(dir, "program.rproof"))]
     return ["program.wasm", "program.rproof"].map(file => [...readFileSync(join(dir, file))])
   } finally { rmSync(tmp, { recursive: true, force: true }) }
 }
@@ -137,6 +140,16 @@ const neutral = "input balance: Int; reveal true to shop;"
 const bundle = certifiedExample(first)
 const certificates = [bundle, certifiedExample(second), certifiedExample(neutral)]
 const programs = [first, second, neutral]
+
+const balanceRules = read("../../examples/lift/balance.rpl").toString()
+const balanceStep = read("../../examples/lift/balance.ras").toString()
+const tailRules = read("../../examples/lift/tail.rpl").toString().replace("1999999", "2000000")
+const tailStep = read("../../examples/lift/tail.ras").toString()
+const probability = {
+  balanceRules, balanceStep, tailRules, tailStep,
+  pair: certifiedExample(balanceStep, "--lift", balanceRules),
+  analysis: certifiedExample(tailStep, "--analysis", tailRules),
+}
 
 for (const engine of [chromium, webkit]) {
   test(engine.name() + " local admission and recovery", async t => {
@@ -168,6 +181,37 @@ for (const engine of [chromium, webkit]) {
     }, { method, args })
     const ok = true, no = false
     const fees = { id: "fees", policy: read("../../examples/fees/fees.rpl").toString() }
+    const lift = await left.evaluate(async ({balanceRules, balanceStep, tailRules, tailStep, pair, analysis}) => {
+      const { verifiedModule, verifyLiftAnalysis, startCertifiedSession } = await import("/proof.js")
+      const [bytes, tree] = pair.map(v => new Uint8Array(v))
+      const tail = new Uint8Array(analysis)
+      const executable = await verifiedModule(balanceRules, balanceStep, bytes, tree)
+      const instance = await WebAssembly.instantiate(executable)
+      const decisions = [0n, 1n << 62n].map(x => instance.exports.evaluate(x).map(Number))
+      const only = await verifyLiftAnalysis(tailRules, tailStep, tail)
+      // Even with the expected policy and embedded header both changed,
+      // the same valid cover cannot establish a tighter probability bound.
+      const tighter = balanceRules.replace("shop 4 1/2", "shop 3 1/2")
+      const edited = tree.slice()
+      edited.set(new TextEncoder().encode(tighter), 9)
+      const wrongModule = bytes.slice()
+      wrongModule[wrongModule.length - 1] ^= 1
+      const attempts = [
+        verifiedModule(tighter, balanceStep, bytes, edited),
+        verifiedModule(balanceRules, balanceStep, wrongModule, tree),
+        verifiedModule(balanceRules, balanceStep, bytes, tree.slice(0, -1)),
+        verifiedModule(tailRules, tailStep, bytes, tail),
+        verifyLiftAnalysis(balanceRules, balanceStep, tree),
+        verifyLiftAnalysis(tailRules, tailStep, tail.slice(0, -1)),
+        verifyLiftAnalysis(tailRules, tailStep, tail, "/stale-worker.js"),
+        startCertifiedSession({ id: "measured", policy: balanceRules }, balanceStep, bytes, tree),
+      ]
+      const rejected = await Promise.all(attempts.map(p => p.then(() => false, () => true)))
+      return { decisions, analysisOnly: only === undefined, rejected }
+    }, probability)
+    assert.deepEqual(lift.decisions, [[1,1,0],[1,1,1]])
+    assert.equal(lift.analysisOnly, true)
+    assert.deepEqual(lift.rejected, Array(8).fill(true))
     const checked = await left.evaluate(async ({ policy, first, second, bundle }) => {
       const { verifiedModule } = await import("/proof.js")
       const [wasm, proof] = bundle.map(bytes => new Uint8Array(bytes))

@@ -49,6 +49,25 @@ mod browser {
         BUFFER.with_borrow(|buf| u32::from(check(buf, policy, program, module, false).is_some()))
     }
 
+    // Separate analysis path. Its success never yields an executable or summary.
+    #[no_mangle]
+    pub extern "C" fn analysis(policy: usize, program: usize) -> u32 {
+        CANDIDATE.set(None);
+        BUFFER.with_borrow(|buf| {
+            let parse = || {
+                let (rules, rest) = buf.split_at_checked(policy)?;
+                let (source, proof) = rest.split_at_checked(program)?;
+                raspel_proof::verify_analysis(
+                    std::str::from_utf8(rules).ok()?,
+                    std::str::from_utf8(source).ok()?,
+                    proof,
+                )
+                .ok()
+            };
+            u32::from(parse().is_some())
+        })
+    }
+
     // Phase one runs before the storage transaction, with no history.
     #[no_mangle]
     pub extern "C" fn candidate(policy: usize, program: usize, module: usize) -> u32 {

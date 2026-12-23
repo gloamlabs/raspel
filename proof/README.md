@@ -1,8 +1,10 @@
 # Proof-carrying private computation
 
-A recipient can check an exact WebAssembly module against an expected Raspel policy and the complete program before running it. The recipient builds this small Rust verifier independently. Its dependency graph contains only the Rust standard library. No Raspel compiler, solver, private input, signature or remote service participates in verification.
+A recipient can check an exact WebAssembly module against an expected Raspel policy and the complete program before running it. The recipient builds this small Rust verifier independently. Exact probability arithmetic uses the locked `num-bigint` dependency. No Raspel compiler, solver, private input, signature or remote service participates in verification.
 
-For multiple executions, [compose verified summaries](COMPOSITION.md) to check the cumulative disclosure without reopening old programs.
+For [symbolic probability](PROBABILITY.md), use RSPP v2 for measured machine programs or RSPA v1 for analysis of unbounded counts. Both check one complete program. The rest of this document describes deterministic RSPP v1.
+
+For multiple deterministic executions, [compose verified summaries](COMPOSITION.md) to check the cumulative disclosure without reopening old programs.
 
 ## Verify a fee quote
 
@@ -15,9 +17,10 @@ cargo run --locked --manifest-path compiler/Cargo.toml -- \
   certify "$p/fees.rpl" "$p/first.ras" -o "$out"
 ```
 
-The output directory must be new. Give the recipient `program.wasm` and `program.rproof`. The recipient supplies its own expected policy and source. The checker builds offline from the `proof` directory alone.
+The output directory must be new. Give the recipient `program.wasm` and `program.rproof`. The recipient supplies its own expected policy and source. Fetch the locked dependencies once. Subsequent builds can run offline from the `proof` directory alone.
 
 ```sh
+cargo fetch --locked --manifest-path proof/Cargo.toml
 cargo run --offline --locked --manifest-path proof/Cargo.toml -- \
   "$p/fees.rpl" "$p/first.ras" "$out/program.wasm" "$out/program.rproof"
 ```

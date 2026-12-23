@@ -1,5 +1,6 @@
-//! Small independent grammar for certificate version 1. A program has its
+//! Small independent grammar for deterministic and measured certificates. A program has its
 //! own namespace. The only links to policy values are named typed inputs.
+use super::probability::{Measure, Rules};
 use super::{Graph, Op, Result, Scope, Ty};
 use std::collections::BTreeMap;
 
@@ -37,7 +38,7 @@ impl<'a> Tokens<'a> {
                     rest.bytes().take_while(u8::is_ascii_digit).count()
                 } else if matches!(rest.get(..2), Some("==" | "!=" | "<=" | ">=" | "&&" | "||")) {
                     2
-                } else if b"():;{}+-*/!<>=,".contains(&c) {
+                } else if b"():;{}+-*/!<>=,.".contains(&c) {
                     1
                 } else {
                     return Err("unsupported token");
@@ -111,6 +112,35 @@ impl<'a> Tokens<'a> {
             },
         ))
     }
+    fn ratio(&mut self, decimal: bool) -> Result<(num_bigint::BigUint, num_bigint::BigUint)> {
+        let whole = self.take()?;
+        let number = |s: &str| {
+            if s.len() > 128 || !s.bytes().all(|x| x.is_ascii_digit()) {
+                return Err("probability digit limit");
+            }
+            s.parse::<num_bigint::BigUint>()
+                .map_err(|_| "invalid probability")
+        };
+        let n = number(whole)?;
+        if !decimal && whole.starts_with('0') {
+            return Err("invalid lift limit");
+        }
+        if self.eat("/") {
+            let denominator = self.take()?;
+            if denominator.starts_with('0') {
+                return Err("invalid denominator");
+            }
+            Ok((n, number(denominator)?))
+        } else if decimal && self.eat(".") {
+            let fraction = self.take()?;
+            let f = number(fraction)?;
+            let d = num_bigint::BigUint::from(10u8).pow(fraction.len() as u32);
+            Ok((n * &d + f, d))
+        } else {
+            Ok((n, 1u8.into()))
+        }
+    }
+
     fn binding(&mut self, g: &mut Graph) -> Result<()> {
         let key = self.name()?;
         self.need("=")?;
@@ -228,6 +258,14 @@ impl Graph {
 }
 
 pub(super) fn parse(policy: &str, program: &str) -> Result<Graph> {
+    read(policy, program, None)
+}
+
+pub(super) fn read(
+    policy: &str,
+    program: &str,
+    mut probability: Option<&mut Rules>,
+) -> Result<Graph> {
     let mut g = Graph::default();
     let mut p = Tokens::new(policy)?;
     let mut inputs = BTreeMap::new();
@@ -296,6 +334,35 @@ pub(super) fn parse(policy: &str, program: &str) -> Result<Graph> {
                     "knows" => return Err("coalition inherits knowledge"),
                     _ => s.targets.push((id, count)),
                 }
+            }
+            "measure" => {
+                let rules = probability.as_deref_mut().ok_or("unsupported policy")?;
+                if rules.measure.is_some() {
+                    return Err("duplicate measure");
+                }
+                rules.measure = Some(match p.take()? {
+                    "uniform" => Measure::Uniform,
+                    "density" => {
+                        let id = p.expr(&mut g, 0, 0)?;
+                        g.require(id, Ty::Int)?;
+                        Measure::Density(id)
+                    }
+                    "telescoping" => Measure::Telescoping,
+                    _ => return Err("unsupported measure"),
+                });
+            }
+            "max_lift" | "max_lift_robust" => {
+                let rules = probability.as_deref_mut().ok_or("unsupported policy")?;
+                let who = *roles.get(p.name()?).ok_or("unknown scope")?;
+                let limit = p.ratio(false)?;
+                let epsilon = if cmd == "max_lift" {
+                    (0u8.into(), 1u8.into())
+                } else {
+                    p.ratio(true)?
+                };
+                p.need("of")?;
+                let target = p.expr(&mut g, 0, 0)?;
+                rules.add(who, target, limit, epsilon)?;
             }
             _ => return Err("unsupported policy"),
         }

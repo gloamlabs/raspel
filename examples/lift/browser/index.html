@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src 'self'; connect-src 'self'">
+<title>Raspel · Verify a disclosure proof</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f4ef;color:#15171a;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1040px;margin:auto;padding:4vh 5vw}
+header,nav,.row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{font-weight:700;font-size:21px}
+header span{font-size:13px;font-weight:450;margin-left:auto;color:#555}
+mark{width:33px;height:22px;background:linear-gradient(#15171a 25%,transparent 25% 38%,#15171a 38% 63%,transparent 63% 75%,#e94b2a 75%)}
+h1{font-size:clamp(35px,5vw,59px);letter-spacing:-.05em;line-height:1.04;margin:7vh 0 18px}
+p{max-width:66ch;color:#474844;margin:0 0 22px}
+button,select{font:inherit;color:inherit;cursor:pointer}
+button{background:none;border:none}
+nav{border-bottom:1px solid #ccc;gap:26px}
+nav button{padding:12px 0;border-bottom:3px solid transparent;color:#60615f}
+nav button[aria-pressed=true]{color:#161719;border-color:#e94b2a}
+section{padding:20px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 ui-monospace,monospace;background:#eae8e2;padding:18px;margin:0 0 20px}
+label{font-size:14px}
+select,.row button{border-radius:6px;padding:10px 14px}
+select{border:1px solid #b3b2ad;background:#faf9f6}
+.row button{background:#15171a;color:#fff;padding-inline:22px}
+button:disabled{opacity:.6;cursor:wait}
+small{margin-left:auto;font:13px ui-monospace,monospace;color:#565753}
+output{display:block;padding:16px 0;font-weight:600}
+output[data-state=pass]{color:#176241}
+output[data-state=reject]{color:#ac381d}
+footer{border-top:1px solid #ccc;padding-top:12px;font-size:13px;color:#545550}
+</style>
+<main>
+<header><mark aria-hidden="true"></mark> Raspel <span>Browser verifier</span></header>
+<h1>Verify a disclosure proof</h1>
+<p>Check an entire range of possible inputs on this device. Change the policy or damage the proof to see what the verifier rejects.</p>
+<nav><button id="balance" aria-pressed="true">Wallet balance</button><button id="tail" aria-pressed="false">Unbounded count</button></nav>
+<section>
+<p id="explanation"></p>
+<pre id="source"></pre>
+<div class="row">
+<label for="scenario">Test case</label>
+<select id="scenario"><option value="valid">Original proof</option><option value="strict">Tighter limit</option><option value="cut">Truncated proof</option></select>
+<button id="verify" disabled>Verify locally</button>
+<small id="size"></small>
+</div>
+<output id="result" aria-live="polite">Loading examples…</output>
+</section>
+<footer>Raspel · Gloam Labs · Synthetic examples. Each check covers one complete program. No private balance is required.</footer>
+</main>
+<script type="module">
+import {verifiedModule, verifyLiftAnalysis} from "./proof.js"
+const el = id => document.getElementById(id)
+const read = async path => {
+  const response = await fetch(path)
+  if (!response.ok) throw Error()
+  return new Uint8Array(await response.arrayBuffer())
+}
+const text = async path => new TextDecoder().decode(await read(path))
+async function load(name) {
+  return {rules: await text(name+".rpl"), program: await text(name+".ras"),
+    proof: await read(name+"/program.rproof"),
+    wasm: name==="balance" ? await read("balance/program.wasm") : null}
+}
+try {
+  const samples = {balance:await load("balance"), tail:await load("tail")}
+  let active = "balance"
+  function render() {
+    const {rules, program, proof, wasm} = samples[active]
+    const scenario = el("scenario").value
+    let expected = rules
+    const data = scenario==="cut" ? proof.slice(0,-1) : proof.slice()
+    if (scenario==="strict") {
+      expected = wasm ? rules.replace("shop 4 1/2","shop 3 1/2") : rules.replace("2000000","1999999")
+      // Both texts agree. Only mathematical replay detects the invalid claim.
+      data.set(new TextEncoder().encode(expected),9)
+    }
+    el("source").textContent = expected.split("\n").filter(s=>!s.startsWith("#")).join("\n")+"\n"+program.trim()
+    el("explanation").textContent = wasm ?
+      "A shop learns one bit about a balance. The verifier checks all 2⁶³ possible balances before it lets a synthetic payment query run." :
+      "The count has no upper bound. The verifier includes the entire infinite tail and returns an analysis verdict. No executable is supplied."
+    el("size").textContent = data.length+" B proof"+(wasm ? " · "+wasm.length+" B module" : "")
+    el("result").textContent = scenario==="strict" ? "The policy and proof header both contain the tighter limit." : "Ready to check."
+    el("result").dataset.state = "ready"
+    el("verify").disabled = false
+    el("verify").onclick = async () => {
+      const controls = document.querySelectorAll("button,select")
+      controls.forEach(c=>c.disabled=true)
+      const result = el("result")
+      result.textContent = "Checking…"
+      try {
+        if (wasm) {
+          const checked = await verifiedModule(expected,program,wasm,data)
+          const instance = await WebAssembly.instantiate(checked)
+          const [valid,present,answer] = instance.exports.evaluate(1n<<62n)
+          if (valid!==1n || present!==1n || answer!==1n) throw Error()
+          result.textContent = "Verified. The checked module ran and returned yes for the synthetic balance."
+        } else {
+          await verifyLiftAnalysis(expected,program,data)
+          result.textContent = "Verified. The probability bound holds over the infinite count domain."
+        }
+        result.dataset.state = "pass"
+      } catch {
+        result.textContent = "Rejected or incomplete. No disclosure authorized."
+        result.dataset.state = "reject"
+      } finally {controls.forEach(c=>c.disabled=false)}
+    }
+  }
+  for (const key of Object.keys(samples)) el(key).onclick = () => {
+    active = key
+    for (const other of Object.keys(samples)) el(other).setAttribute("aria-pressed",String(key===other))
+    render()
+  }
+  el("scenario").onchange = render
+  render()
+} catch {el("result").textContent="Could not load the local example files."}
+</script>
+</html>

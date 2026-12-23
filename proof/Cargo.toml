@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+[dependencies]
+num-bigint = "=0.4.8"
+
 [profile.release]
 opt-level = "s"
 strip = true

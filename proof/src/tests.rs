@@ -136,3 +136,106 @@ fn large_support_and_negative_floor_division() {
         assert!(replay(p, &format!("input x: Int; reveal {expr} to r;"), &[1]).is_err());
     }
 }
+
+// Assemble evidence here without the compiler so these tests exercise
+// rejection even when the normal producer refuses to issue the bundle.
+fn frame_for(tag: &[u8], policy: &str, source: &str, tree: &[u8]) -> Vec<u8> {
+    let mut proof = tag.to_vec();
+    for text in [policy, source] {
+        proof.extend((text.len() as u32).to_le_bytes());
+        proof.extend(text.as_bytes());
+    }
+    proof.extend(tree);
+    proof
+}
+
+fn measured(policy: &str, source: &str, tree: &[u8]) -> Result<()> {
+    let mut rules = probability::Rules::default();
+    let graph = source::read(policy, source, Some(&mut rules))?;
+    let wasm = wasm::expected(&graph, &graph.validation());
+    verify(
+        policy,
+        source,
+        &wasm,
+        &frame_for(LIFT_MAGIC, policy, source, tree),
+    )
+}
+
+#[test]
+fn measured_cover_requires_observations_even_when_authority_is_structural() {
+    let policy = "input x: Int; measure uniform; observer r budget 1; allow r x;
+                  max_lift_robust r 4 1/2 of x;";
+    let source = "input x: Int; reveal x < 0 to r;";
+    let tree = split(0, -1, &[1], &[1]);
+    assert_eq!(measured(policy, source, &tree), Ok(()));
+    assert_eq!(
+        measured(policy, source, &[1]),
+        Err("unresolved probability key")
+    );
+    assert!(measured(policy, source, &split(0, -1, &[1], &[0])).is_err());
+    assert!(measured(policy, source, &[tree.clone(), vec![1]].concat()).is_err());
+    for end in 0..tree.len() {
+        assert!(measured(policy, source, &tree[..end]).is_err());
+    }
+    let stricter = policy.replace("4 1/2", "399/100 1/2");
+    assert_eq!(
+        measured(&stricter, source, &tree),
+        Err("lift limit exceeded")
+    );
+    for measure in [
+        "density 0",
+        "density -1",
+        "density x",
+        "telescoping",
+        "uniform; measure uniform",
+    ] {
+        assert!(measured(&policy.replace("uniform", measure), source, &tree).is_err());
+    }
+    for params in ["0 1/2", "1/0 0", "2 1", "2 1/0", "2 1.01", "2 -1", "2 0."] {
+        assert!(measured(&policy.replace("4 1/2", params), source, &tree).is_err());
+    }
+}
+
+#[test]
+fn measured_cannot_hide_an_interior_mixture_or_unresolved_density() {
+    let policy = "input x: Bool; input y: Bool;
+        measure density if x { if y { 1 } else { 2 } } else { if y { 2 } else { 4 } };
+        observer r budget 1; allow r x; max_lift_robust r 2 1/2 of y;";
+    let src = "input x: Bool; reveal x to r;";
+    let halves = split(1, 0, &[1], &[1]);
+    let tree = split(0, 0, &halves, &halves);
+    assert_eq!(measured(policy, src, &tree), Err("lift limit exceeded"));
+    assert_eq!(
+        measured(&policy.replace("2 1/2", "9/4 0.5"), src, &tree),
+        Ok(())
+    );
+    assert!(measured(policy, src, &split(0, 0, &[1], &[1])).is_err());
+}
+
+#[test]
+fn analysis_only_checks_every_count_even_beyond_i64() {
+    let rules = "input n: Int; measure telescoping; observer r budget 1;
+         allow r n > 9223372036854775807;
+         max_lift_robust r 18446744073709551618 0.5 of n;";
+    let source = "input n: Int; reveal n > 9223372036854775807 to r;";
+    // Rank 2 is the full infinite ray starting at 2^63.
+    let tree = split(0, 1, &[1], &[1]);
+    let check =
+        |p: &str, t: &[u8]| verify_analysis(p, source, &frame_for(ANALYSIS_MAGIC, p, source, t));
+    assert_eq!(check(rules, &tree), Ok(()));
+    assert_eq!(
+        check(&rules.replace("51618", "51617"), &tree),
+        Err("lift limit exceeded")
+    );
+    assert!(check(rules, &split(0, 1, &[1], &[0])).is_err());
+    assert!(check(rules, &split(0, 2, &[1], &[1])).is_err());
+    assert!(check(rules, &[1]).is_err());
+    assert!(check(&rules.replace("telescoping", "uniform"), &tree).is_err());
+    assert!(verify(
+        rules,
+        source,
+        &[],
+        &frame_for(ANALYSIS_MAGIC, rules, source, &tree)
+    )
+    .is_err());
+}

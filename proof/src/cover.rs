@@ -224,6 +224,7 @@ pub(super) fn check(
     g: &Graph,
     validation: &[bool],
     mut data: &[u8],
+    last_rank: Option<i64>,
     mut leaf: impl FnMut(&Graph, &[Span]) -> Result<()>,
 ) -> Result<()> {
     let mut pending = vec![g.code[..g.inputs]
@@ -231,6 +232,8 @@ pub(super) fn check(
         .map(|(ty, _)| {
             if *ty == Ty::Bool {
                 BIT
+            } else if let Some(last) = last_rank {
+                Span(0, last)
             } else {
                 Span(i64::MIN, i64::MAX)
             }

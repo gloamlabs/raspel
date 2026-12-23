@@ -138,7 +138,13 @@ async function loadQuote(
 
 The returned module was compiled from the exact byte snapshot that passed verification. A rejected promise blocks execution. Never retry by directly compiling the original bytes. Never obtain the trusted policy, source or verifier from the untrusted artifact.
 
-For the fee example `evaluate(5100n)` returns `[1n, 1n, 1n]` for validity, presence and answer. Keep the full tuple in the trusted host. Send only the authorized slot to its declared recipient. This call checks one complete program and does not charge IndexedDB. For separate certified releases over the same inputs use the session methods below from the first disclosure.
+For the fee example `evaluate(5100n)` returns `[1n, 1n, 1n]` for validity, presence and answer. Keep the full tuple in the trusted host. Send only the authorized slot to its declared recipient. This call checks one complete program and does not charge IndexedDB. For separate deterministic releases over the same inputs use the session methods below from the first disclosure.
+
+## Verify symbolic probability
+
+`verifiedModule` also accepts [RSPP v2 proofs](../proof/PROBABILITY.md) for uniform and positive integer density policies. Put every related release into a single complete program. IndexedDB composition accepts deterministic v1 certificates only.
+
+For unbounded natural counts, `verifyLiftAnalysis(trustedPolicy, expectedSource, proof)` from `@raspel/browser/proof` checks an RSPA v1 certificate. Await the promise. Success returns no executable or permission to run one. Any error means the bound is unverified. Try both paths in the [local browser demo](../proof/PROBABILITY.md#run-the-browser-demo).
 
 ## Compose certified modules
 

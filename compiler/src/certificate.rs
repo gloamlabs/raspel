@@ -1,5 +1,5 @@
-//! Untrusted producer for the canonical RSPP v1 execution profile. The
-//! verifier lives in a separate dependency-free crate with its own parser.
+//! Untrusted producer for the canonical execution and analysis profiles. The
+//! verifier lives in a separate crate with its own parser.
 use crate::{
     parser_mode,
     policy::{self, Policy},
@@ -18,10 +18,8 @@ pub struct Certificate {
     pub proof: Vec<u8>,
 }
 
-/// Certify a complete fixed-input trace. No actual secrets are arguments.
-/// Returns no artifact if the independent checker cannot verify the result.
-pub fn certify(rules: &str, source: &str) -> Result<Certificate> {
-    let mut proof = raspel_proof::MAGIC.to_vec();
+fn frame(magic: &[u8], rules: &str, source: &str) -> Result<Vec<u8>> {
+    let mut proof = magic.to_vec();
     for text in [rules, source] {
         if text.len() > raspel_proof::MAX_SOURCE {
             return Err("source limit".into());
@@ -29,6 +27,30 @@ pub fn certify(rules: &str, source: &str) -> Result<Certificate> {
         proof.extend((text.len() as u32).to_le_bytes());
         proof.extend(text.as_bytes());
     }
+    Ok(proof)
+}
+
+/// Certify a complete trace under a uniform or positive density measure.
+/// The independent checker replays the entire certificate before return.
+pub fn certify_lift(rules: &str, source: &str) -> Result<Certificate> {
+    let mut proof = frame(raspel_proof::LIFT_MAGIC, rules, source)?;
+    let wasm = symbolic::local::lift::generate(rules, source, &mut proof, false)?;
+    raspel_proof::verify(rules, source, &wasm, &proof)?;
+    Ok(Certificate { wasm, proof })
+}
+
+/// Certify an infinite count analysis. No executable bytes are produced.
+pub fn certify_analysis(rules: &str, source: &str) -> Result<Vec<u8>> {
+    let mut proof = frame(raspel_proof::ANALYSIS_MAGIC, rules, source)?;
+    symbolic::local::lift::generate(rules, source, &mut proof, true)?;
+    raspel_proof::verify_analysis(rules, source, &proof)?;
+    Ok(proof)
+}
+
+/// Certify a complete fixed-input trace. No actual secrets are arguments.
+/// Returns no artifact if the independent checker cannot verify the result.
+pub fn certify(rules: &str, source: &str) -> Result<Certificate> {
+    let mut proof = frame(raspel_proof::MAGIC, rules, source)?;
     let (mut program, mut policy) = policy::parse_mode(rules, true)?;
     policy.link(&mut program, parser_mode(source, true)?.program()?)?;
     let wasm = symbolic::local::generate(&program, &policy, &mut proof)?;
@@ -37,29 +59,45 @@ pub fn certify(rules: &str, source: &str) -> Result<Certificate> {
 }
 
 pub(crate) fn driver(args: &[String]) -> Result<bool> {
+    let (mode, args) = match args {
+        [mode, rest @ ..] if matches!(mode.as_str(), "--lift" | "--analysis") => {
+            (mode.as_str(), rest)
+        }
+        _ => ("", args),
+    };
     let [policy, src, flag, output] = args else {
         return Err(USAGE.into());
     };
     if flag != "-o" {
         return Err(USAGE.into());
     }
-    let result = certify(&crate::read(policy)?, &crate::read(src)?)?;
+    let (rules, source) = (crate::read(policy)?, crate::read(src)?);
+    let (profile, wasm, proof) = if mode == "--analysis" {
+        ("RSPA v1", None, certify_analysis(&rules, &source)?)
+    } else {
+        let (profile, result) = if mode == "--lift" {
+            ("RSPP v2", certify_lift(&rules, &source)?)
+        } else {
+            ("RSPP v1", certify(&rules, &source)?)
+        };
+        (profile, Some(result.wasm), result.proof)
+    };
     let dir = Path::new(output);
     fs::create_dir(dir).map_err(|e| format!("expected a new output directory: {e}"))?;
-    // Write proof last. A partial pair can never pass verification.
-    for (name, bytes) in [
-        ("program.wasm", &result.wasm),
-        ("program.rproof", &result.proof),
-    ] {
+    let write = |name: &str, bytes: &[u8]| {
         let mut file = fs::File::create_new(dir.join(name)).map_err(|e| e.to_string())?;
         file.write_all(bytes)
             .and_then(|_| file.sync_all())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    };
+    if let Some(bytes) = &wasm {
+        write("program.wasm", bytes)?;
     }
+    write("program.rproof", &proof)?;
     println!(
-        "CERTIFIED | RSPP v1 | Wasm={} bytes | proof={} bytes",
-        result.wasm.len(),
-        result.proof.len()
+        "CERTIFIED | {profile} | Wasm={} bytes | proof={} bytes",
+        wasm.as_ref().map_or(0, Vec::len),
+        proof.len()
     );
     Ok(true)
 }

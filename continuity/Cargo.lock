@@ -548,6 +548,9 @@ dependencies = [
 [[package]]
 name = "raspel-proof"
 version = "0.1.0"
+dependencies = [
+ "num-bigint",
+]
 
 [[package]]
 name = "raspelc"

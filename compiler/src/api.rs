@@ -16,7 +16,7 @@
 //! # Ok(())
 //! # }
 //! ```
-pub use crate::certificate::{certify, Certificate};
+pub use crate::certificate::{certify, certify_analysis, certify_lift, Certificate};
 pub use crate::symbolic::local::lift::SymbolicLiftSession;
 pub use crate::weighted::WeightedSession;
 use crate::{parser_mode, policy, symbolic, Program, Result};

@@ -174,8 +174,12 @@ if decision == Verdict::Verified {
 The session rechecks accepted programs and the new candidate together.
 A denial or error leaves history unchanged. Sessions are in memory and
 are intended for fixed inputs. They do not provide durable enforcement.
-The regular compiler, runtime and certificate modes reject measured
-policies. This analysis cannot account for unmodeled side channels.
+Use [proof-carrying symbolic probability](../proof/PROBABILITY.md) to
+independently check a complete program in Rust or in a browser. The
+`certify --lift` mode binds machine programs to exact Wasm. The
+`certify --analysis` mode covers the telescoping model only. The ordinary
+runtime and deterministic certificate mode still reject measured policies.
+This analysis cannot account for unmodeled side channels.
 
 The [local proof limits](../compiler/src/symbolic/local.rs) still apply,
 including 64 input variables and 16,384 visited boxes. These bounds count

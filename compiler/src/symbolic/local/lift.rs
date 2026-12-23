@@ -73,6 +73,44 @@ pub(crate) fn driver(args: &[String]) -> Result<bool> {
     Ok(true)
 }
 
+pub(crate) fn generate(
+    rules: &str,
+    source: &str,
+    proof: &mut Vec<u8>,
+    analysis: bool,
+) -> Result<Vec<u8>> {
+    let (mut graph, mut policy, measure, limits) = parse_lift(rules)?;
+    policy.link(&mut graph, parser_mode(source, true)?.program()?)?;
+    super::check_size(&graph, &policy)?;
+    if matches!(measure, Measure::Telescoping) != analysis {
+        return Err("use --analysis for telescoping and --lift for machine measures".into());
+    }
+    let mut fixed = vec![];
+    if let Measure::Density(id) = measure {
+        fixed.push(id);
+    }
+    for limit in &limits {
+        let scope = &policy.scopes[limit.scope];
+        fixed.extend_from_slice(&scope.known);
+        fixed.extend_from_slice(&scope.trace);
+        if !policy.inputs.contains(&limit.target) || graph.code[limit.target].ty != Ty::Int {
+            fixed.push(limit.target);
+        }
+    }
+    if analysis {
+        let (ranked, tail) = telescope(&graph, &policy, &limits)?;
+        super::certificate::generate_profile(
+            &ranked,
+            &policy,
+            proof,
+            fixed,
+            Some(tail.cuts.len() as i64 - 1),
+        )
+    } else {
+        super::certificate::generate_profile(&graph, &policy, proof, fixed, None)
+    }
+}
+
 fn verify(graph: &Program, policy: &Policy, measure: &Measure, limits: &[Lift]) -> Result<bool> {
     // The rank representation is local to this proof. New releases can
     // introduce new cut points, so never link against the ranked graph.

@@ -4,6 +4,16 @@ use super::{bounds, Cover, Policy, Program, Range, Result, LIMIT};
 use crate::certificate::emit;
 
 pub(crate) fn generate(graph: &Program, policy: &Policy, proof: &mut Vec<u8>) -> Result<Vec<u8>> {
+    generate_profile(graph, policy, proof, vec![], None)
+}
+
+pub(super) fn generate_profile(
+    graph: &Program,
+    policy: &Policy,
+    proof: &mut Vec<u8>,
+    mut fixed: Vec<usize>,
+    last_rank: Option<i64>,
+) -> Result<Vec<u8>> {
     if graph.code.len() > 2048
         || graph.releases.len() > 32
         || policy.scopes.len() > 16
@@ -13,7 +23,13 @@ pub(crate) fn generate(graph: &Program, policy: &Policy, proof: &mut Vec<u8>) ->
         return Err("certificate profile limit or non-leading policy inputs".into());
     }
     let mut c = Cover::new(graph, policy)?;
-    let mut fixed = vec![];
+    if let Some(last) = last_rank {
+        for (&id, axis) in policy.inputs.iter().zip(&mut c.initial) {
+            if graph.code[id].ty == crate::Ty::Int {
+                *axis = Range(0, last);
+            }
+        }
+    }
     for s in &policy.scopes {
         // Releasing a function of explicitly granted raw inputs needs
         // no enumeration of the permission column. Count only trace words
@@ -115,5 +131,10 @@ pub(crate) fn generate(graph: &Program, policy: &Policy, proof: &mut Vec<u8>) ->
         inputs[axis] = Range(lo, pivot);
         stack.push(inputs);
     }
-    emit(graph, policy, &c.validation)
+    if last_rank.is_some() {
+        // Infinite input analysis cannot authorize an executable module.
+        Ok(Vec::new())
+    } else {
+        emit(graph, policy, &c.validation)
+    }
 }
