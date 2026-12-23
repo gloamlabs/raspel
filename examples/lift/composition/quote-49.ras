@@ -1,0 +1,2 @@
+input balance: Int;
+reveal balance >= 49 to shop;

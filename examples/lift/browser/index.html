@@ -31,13 +31,23 @@ output{display:block;padding:16px 0;font-weight:600}
 output[data-state=pass]{color:#176241}
 output[data-state=reject]{color:#ac381d}
 footer{border-top:1px solid #ccc;padding-top:12px;font-size:13px;color:#545550}
+#comparison{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:20px;margin-bottom:18px}
+figure{margin:0;background:#eae8e2;padding:16px}
+figcaption{font-size:14px;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin:14px 0}
+.grid i{height:9px;background:#cbc9c3}
+.grid i.possible{background:#27292b}
+.grid i.single{background:#e94b2a}
+figure span{font-size:13px;color:#555}
+#run{min-width:175px}
+#history-result{min-height:56px}
 </style>
 <main>
 <header><mark aria-hidden="true"></mark> Raspel <span>Browser verifier</span></header>
 <h1>Verify a disclosure proof</h1>
 <p>Check an entire range of possible inputs on this device. Change the policy or damage the proof to see what the verifier rejects.</p>
-<nav><button id="balance" aria-pressed="true">Wallet balance</button><button id="tail" aria-pressed="false">Unbounded count</button></nav>
-<section>
+<nav><button id="balance" aria-pressed="true">Wallet balance</button><button id="tail" aria-pressed="false">Unbounded count</button><button id="history" aria-pressed="false">Two quotes</button></nav>
+<section id="standalone">
 <p id="explanation"></p>
 <pre id="source"></pre>
 <div class="row">
@@ -48,10 +58,19 @@ footer{border-top:1px solid #ccc;padding-top:12px;font-size:13px;color:#545550}
 </div>
 <output id="result" aria-live="polite">Loading examples…</output>
 </section>
-<footer>Raspel · Gloam Labs · Synthetic examples. Each check covers one complete program. No private balance is required.</footer>
+<section id="joint" hidden>
+<p>A wallet has 100 possible balances. If the shop hears yes at 49 and no at 50, it knows the exact balance. The policy limits the increase in probability to 3×.</p>
+<div id="comparison"></div>
+<div class="row">
+<button id="run">Check both quotes</button>
+<small>Uniform prior · 25% uncertainty</small>
+</div>
+<output id="history-result" aria-live="polite">Verify both certificates, then try them in one session.</output>
+</section>
+<footer>Raspel · Gloam Labs · Synthetic examples. No private balance is required.</footer>
 </main>
 <script type="module">
-import {verifiedModule, verifyLiftAnalysis} from "./proof.js"
+import {verifiedModule, verifyLiftAnalysis, startCertifiedSession, admitCertifiedModule} from "./proof.js"
 const el = id => document.getElementById(id)
 const read = async path => {
   const response = await fetch(path)
@@ -67,7 +86,64 @@ async function load(name) {
 try {
   const samples = {balance:await load("balance"), tail:await load("tail")}
   let active = "balance"
+  for (const [title, matches] of [
+    ["At least 49? Yes", n=>n>=49],
+    ["At least 50? No", n=>n<50],
+    ["Both answers", n=>n===49],
+  ]) {
+    const figure = document.createElement("figure")
+    const caption = document.createElement("figcaption")
+    caption.textContent = title
+    const grid = document.createElement("div")
+    grid.className = "grid"
+    grid.setAttribute("aria-hidden","true")
+    let count = 0
+    for (let n=0;n<100;n++) {
+      const bar = document.createElement("i")
+      if (matches(n)) {
+        count++
+        bar.className = matches(0) || matches(99) ? "possible" : "single"
+      }
+      grid.append(bar)
+    }
+    const info = document.createElement("span")
+    info.textContent = count===1 ? "1 possibility · balance 49" : count+" possibilities"
+    figure.append(caption,grid,info)
+    el("comparison").append(figure)
+  }
+  el("run").onclick = async () => {
+    const out = el("history-result")
+    const run = el("run")
+    run.disabled = true
+    out.dataset.state = "pending"
+    out.textContent = "Checking both proofs independently…"
+    try {
+      const policy = await text("quotes.rpl")
+      // Each demo run creates a new synthetic subject. Real hosts must
+      // preserve the same ID for every release about one subject.
+      const session = {id:"synthetic-"+crypto.randomUUID(), policy}
+      const [a,b] = await Promise.all([49,50].map(async k => {
+        const path = "quote-"+k
+        const fields = [await text(path+".ras"), await read(path+"/program.wasm"), await read(path+"/program.rproof")]
+        await verifiedModule(policy, ...fields)
+        return fields
+      }))
+      out.textContent = "Both pass alone. Checking the combined disclosure…"
+      await startCertifiedSession(session,...a)
+      const refused = await admitCertifiedModule(session,...b).then(()=>false,()=>true)
+      if (!refused) throw Error()
+      await admitCertifiedModule(session,...a)
+      out.dataset.state = "pass"
+      out.textContent = "Both passed alone. The session accepted 49, blocked 50 and accepted a repeat of 49."
+    } catch {
+      out.dataset.state = "reject"
+      out.textContent = "Could not confirm the expected sequence. Check local storage and verifier access."
+    } finally {run.disabled = false}
+  }
   function render() {
+    el("joint").hidden = active!=="history"
+    el("standalone").hidden = active==="history"
+    if (active==="history") return
     const {rules, program, proof, wasm} = samples[active]
     const scenario = el("scenario").value
     let expected = rules
@@ -108,11 +184,13 @@ try {
       } finally {controls.forEach(c=>c.disabled=false)}
     }
   }
-  for (const key of Object.keys(samples)) el(key).onclick = () => {
+  const tabs = [...Object.keys(samples), "history"]
+  for (const key of tabs) el(key).onclick = () => {
     active = key
-    for (const other of Object.keys(samples)) el(other).setAttribute("aria-pressed",String(key===other))
+    for (const other of tabs) el(other).setAttribute("aria-pressed",String(key===other))
     render()
   }
+  if (location.hash==="#history") el("history").click()
   el("scenario").onchange = render
   render()
 } catch {el("result").textContent="Could not load the local example files."}

@@ -35,7 +35,12 @@ mod browser {
         let policy = std::str::from_utf8(rules).ok()?;
         let program = std::str::from_utf8(source).ok()?;
         if session {
-            let summary = Summary::verify(policy, program, bytes, proof).ok()?;
+            let summary = if proof.starts_with(raspel_proof::LIFT_MAGIC) {
+                Summary::verify_lift(policy, program, bytes, proof)
+            } else {
+                Summary::verify(policy, program, bytes, proof)
+            }
+            .ok()?;
             CANDIDATE.set(Some(summary));
             Some(())
         } else {

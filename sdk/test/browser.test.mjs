@@ -145,6 +145,10 @@ const balanceRules = read("../../examples/lift/balance.rpl").toString()
 const balanceStep = read("../../examples/lift/balance.ras").toString()
 const tailRules = read("../../examples/lift/tail.rpl").toString().replace("1999999", "2000000")
 const tailStep = read("../../examples/lift/tail.ras").toString()
+const quotes = read("../../examples/lift/composition/balance.rpl").toString()
+const quotePrograms = ["reveal true to shop;", "reveal balance >= 49 to shop;", "reveal balance >= 50 to shop;"]
+  .map(step => "input balance: Int; " + step)
+const quotePairs = quotePrograms.map(step => certifiedExample(step, "--lift", quotes))
 const probability = {
   balanceRules, balanceStep, tailRules, tailStep,
   pair: certifiedExample(balanceStep, "--lift", balanceRules),
@@ -204,7 +208,7 @@ for (const engine of [chromium, webkit]) {
         verifyLiftAnalysis(balanceRules, balanceStep, tree),
         verifyLiftAnalysis(tailRules, tailStep, tail.slice(0, -1)),
         verifyLiftAnalysis(tailRules, tailStep, tail, "/stale-worker.js"),
-        startCertifiedSession({ id: "measured", policy: balanceRules }, balanceStep, bytes, tree),
+        startCertifiedSession({ id: "measured", policy: tailRules }, tailStep, bytes, tail),
       ]
       const rejected = await Promise.all(attempts.map(p => p.then(() => false, () => true)))
       return { decisions, analysisOnly: only === undefined, rejected }
@@ -212,6 +216,24 @@ for (const engine of [chromium, webkit]) {
     assert.deepEqual(lift.decisions, [[1,1,0],[1,1,1]])
     assert.equal(lift.analysisOnly, true)
     assert.deepEqual(lift.rejected, Array(8).fill(true))
+    // Session admission checks the union of disclosures before returning a module.
+    const quote = (page, i, start = false, worker) => page.evaluate(
+      async ({ policy, step, pair, start, worker }) => {
+        const api = await import("/proof.js")
+        const op = start ? api.startCertifiedSession : api.admitCertifiedModule
+        const [module, proof] = pair.map(bytes => new Uint8Array(bytes))
+        const verified = await op({ id: "measured", policy }, step, module, proof, worker)
+        return (await WebAssembly.instantiate(verified)).exports.evaluate(49n).map(Number)
+      }, { policy: quotes, step: quotePrograms[i], pair: quotePairs[i], start, worker })
+    await assert.rejects(quote(left, 1))
+    assert.deepEqual(await quote(left, 0, true), [1,1,1])
+    await assert.rejects(quote(right, 1, true))
+    await assert.rejects(quote(left, 1, false, "/abort-proof.js"))
+    const concurrent = await Promise.allSettled([quote(left, 1), quote(right, 2)])
+    assert.equal(concurrent.filter(r => r.status === "fulfilled").length, 1)
+    const acceptedQuote = concurrent[0].status === "fulfilled" ? 1 : 2
+    await assert.rejects(quote(left, 3 - acceptedQuote))
+    assert.deepEqual(await quote(right, acceptedQuote), [1,1,2 - acceptedQuote])
     const checked = await left.evaluate(async ({ policy, first, second, bundle }) => {
       const { verifiedModule } = await import("/proof.js")
       const [wasm, proof] = bundle.map(bytes => new Uint8Array(bytes))
@@ -410,6 +432,8 @@ for (const engine of [chromium, webkit]) {
     context = await engine.launchPersistentContext(profile)
     const reopened = await context.newPage()
     await reopened.goto(origin)
+    await assert.rejects(quote(reopened, 3 - acceptedQuote))
+    assert.deepEqual(await quote(reopened, acceptedQuote), [1,1,2 - acceptedQuote])
     await assert.rejects(admit(reopened, 1-win))
     assert.deepEqual(await admit(reopened, win), [1,1,1-win])
     assert.deepEqual(await saved(reopened), checkpoint)

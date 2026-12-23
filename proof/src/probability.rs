@@ -7,8 +7,9 @@ use super::{
 };
 use num_bigint::BigUint as Nat;
 use std::collections::{BTreeMap, BTreeSet};
-use tail::Tail;
+pub(super) use tail::Tail;
 
+#[derive(Clone, Copy)]
 pub(super) enum Measure {
     Uniform,
     Density(usize),
@@ -18,7 +19,7 @@ pub(super) enum Measure {
 #[derive(Default)]
 pub(super) struct Rules {
     pub measure: Option<Measure>,
-    limits: Vec<Limit>,
+    pub(super) limits: Vec<Limit>,
 }
 
 type Ratio = (Nat, Nat);
@@ -39,11 +40,11 @@ impl Rules {
     }
 }
 
-struct Limit {
-    scope: usize,
-    target: usize,
-    limit: Ratio,
-    epsilon: Ratio,
+pub(super) struct Limit {
+    pub(super) scope: usize,
+    pub(super) target: usize,
+    pub(super) limit: Ratio,
+    pub(super) epsilon: Ratio,
     groups: BTreeMap<Vec<i64>, Group>,
 }
 
@@ -69,7 +70,7 @@ fn constant(Span(lo, hi): Span) -> Result<i64> {
     Ok(lo)
 }
 
-fn width(Span(lo, hi): Span) -> Nat {
+pub(super) fn width(Span(lo, hi): Span) -> Nat {
     Nat::from((i128::from(hi) - i128::from(lo) + 1) as u128)
 }
 
@@ -85,25 +86,42 @@ impl Limit {
         space: &mut usize,
     ) -> Result<()> {
         let scope = &g.scopes[self.scope];
-        *space = space
-            .checked_sub(
-                32 + scope.known.len() + scope.trace.len() + mass.bits().div_ceil(64) as usize,
-            )
-            .ok_or(LIMIT)?;
         let key = |ids: &[usize]| {
             ids.iter()
                 .map(|&id| constant(row[id]))
                 .collect::<Result<Vec<_>>>()
         };
-        let group = self.groups.entry(key(&scope.known)?).or_default();
-        let index = group.labels.len();
-        let id = *group.labels.entry(key(&scope.trace)?).or_insert(index);
-        if id == index {
-            group.transcripts.push(Nat::ZERO);
-        }
         let span = row[self.target];
         if self.target >= g.inputs {
             constant(span)?;
+        }
+        self.add_part(
+            key(&scope.known)?,
+            key(&scope.trace)?,
+            span,
+            mass,
+            tail,
+            space,
+        )
+    }
+
+    pub(super) fn add_part(
+        &mut self,
+        known: Vec<i64>,
+        trace: Vec<i64>,
+        span: Span,
+        mass: &Nat,
+        tail: Option<&Tail>,
+        space: &mut usize,
+    ) -> Result<()> {
+        *space = space
+            .checked_sub(32 + known.len() + trace.len() + mass.bits().div_ceil(64) as usize)
+            .ok_or(LIMIT)?;
+        let group = self.groups.entry(known).or_default();
+        let index = group.labels.len();
+        let id = *group.labels.entry(trace).or_insert(index);
+        if id == index {
+            group.transcripts.push(Nat::ZERO);
         }
         let divisor = match tail {
             Some(t) => t.mass(span)?,
@@ -212,6 +230,16 @@ pub(super) fn verify(
     module: Option<&[u8]>,
     proof: &[u8],
 ) -> Result<()> {
+    inspect(policy, program, module, proof, |_, _, _, _| Ok(()))
+}
+
+pub(super) fn inspect(
+    policy: &str,
+    program: &str,
+    module: Option<&[u8]>,
+    proof: &[u8],
+    mut leaf: impl FnMut(&Graph, &[Span], &Rules, Option<&Tail>) -> Result<()>,
+) -> Result<()> {
     let magic = if module.is_some() {
         LIFT_MAGIC
     } else {
@@ -245,6 +273,7 @@ pub(super) fn verify(
         tree,
         tail.as_ref().map(Tail::last),
         |graph, row| {
+            leaf(graph, row, &rules, tail.as_ref())?;
             let mut mass = match density {
                 Some(id) => {
                     let w = constant(row[id])?;
@@ -268,9 +297,20 @@ pub(super) fn verify(
             Ok(())
         },
     )?;
-    let mut work = 1_000_000usize;
-    for rule in rules.limits {
-        rule.finish(&total, axis(rule.target), &mut work)?;
+    rules.finish(&total, tail.as_ref(), is_count)
+}
+
+impl Rules {
+    pub(super) fn finish(
+        self,
+        total: &Nat,
+        tail: Option<&Tail>,
+        is_count: impl Fn(usize) -> bool,
+    ) -> Result<()> {
+        let mut work = 1_000_000usize;
+        for rule in self.limits {
+            rule.finish(total, tail.filter(|_| is_count(rule.target)), &mut work)?;
+        }
+        Ok(())
     }
-    Ok(())
 }

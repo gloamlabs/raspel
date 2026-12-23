@@ -2,7 +2,7 @@
 
 Two certificates may each be valid while their joint disclosure is forbidden. The receiver needs to remember which possible inputs the observer can still distinguish. It can discard the programs, intermediate calculations, answer values and proof trees after verifying them.
 
-The implementation applies to deterministic RSPP v1 programs over the **same policy, subjects and fixed input values**. No actual private values enter the analysis. The independent verifier remains the only Rust dependency of the recipient.
+For RSPP v2 and RSPA v1 see [composing probability certificates](MEASURED-COMPOSITION.md). This page describes deterministic RSPP v1 programs over the **same policy, subjects and fixed input values**. No actual private values enter the analysis. The independent verifier remains the only Rust dependency of the recipient.
 
 ## Reproduce the fee experiment
 
@@ -108,4 +108,4 @@ A checkpoint is a **trusted local record**. It is insufficient evidence for a re
 
 The optional [native continuity crate](../continuity/README.md) keeps encrypted checkpoints at independent witnesses. It requires an external source of freshness and blocks execution on disagreement.
 
-The host pins subjects, policy, program and input identity, serializes updates, and controls actual routing. Changing data, secret-dependent program selection, timing, cross-device synchronization and probabilistic disclosure require additional models. This argument concerns modeled deterministic answers only. The implementation has tests and has not been mechanically proved or independently audited.
+The host pins subjects, policy, program and input identity, serializes updates, and controls actual routing. Changing data, secret-dependent program selection, timing, cross-device synchronization and randomized output mechanisms require additional models. This argument concerns modeled deterministic answers only. The implementation has tests and has not been mechanically proved or independently audited.

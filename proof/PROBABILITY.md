@@ -24,7 +24,8 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory "$out"
 Open [the local demo](http://127.0.0.1:8765). Verify both examples.
 Try the stricter policy. The demo edits the trusted limit and the matching
 certificate header together, so a byte comparison alone would accept it.
-The arithmetic check rejects it. Truncating the tree also fails.
+The arithmetic check rejects it. Truncating the tree also fails. Select **Two quotes** for the
+[compositional probability experiment](MEASURED-COMPOSITION.md).
 
 | Profile | Input model | Example artifact | What success gives the caller |
 | --- | --- | --- | --- |
@@ -129,8 +130,9 @@ The infinite tail is never discarded.
   artifact. The demo serves them together for convenience. The verifier
   uses Rust and locked bigint dependencies. It needs no solver or compiler.
 * A proof covers **one complete program**. Two separately valid disclosures
-  can violate a joint limit. Include every related disclosure in the same
-  trace. Deterministic summary composition rejects these profiles.
+  can violate a joint limit. Include all related disclosures in one trace
+  or [compose verified probability summaries](MEASURED-COMPOSITION.md) from
+  the first release.
 * The trusted host must protect inputs and route only permitted outputs.
   A proof exposes its policy and source. It provides no publisher identity,
   proof of remote execution, side-channel guarantee or evidence that the

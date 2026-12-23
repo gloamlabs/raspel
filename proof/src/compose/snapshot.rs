@@ -4,14 +4,15 @@
 use super::{intersects, Cell, Result, Span, Summary, LIMIT, MAX_CELLS, MAX_PAIRS};
 
 pub const MAX_SNAPSHOT: usize = 1_048_576;
-const MAGIC: &[u8] = b"RSPH\x01";
+const MAGIC: &[u8] = b"RSPH";
 const INVALID: &str = "invalid disclosure checkpoint";
 
-fn header(policy: &str, id: &str) -> Result<Vec<u8>> {
+fn header(policy: &str, id: &str, version: u8) -> Result<Vec<u8>> {
     if id.is_empty() || id.len() > 512 {
         return Err(INVALID);
     }
     let mut bytes = MAGIC.to_vec();
+    bytes.push(version);
     for text in [id, policy] {
         bytes.extend((text.len() as u32).to_le_bytes());
         bytes.extend(text.as_bytes());
@@ -29,7 +30,7 @@ impl Summary {
     /// Save to trusted local storage. This frame contains policy, subject
     /// ID, boxes and class numbers. No historical source or module is needed.
     pub fn snapshot(&self, id: &str) -> Result<Vec<u8>> {
-        let mut bytes = header(&self.policy, id)?;
+        let mut bytes = header(&self.policy, id, self.version())?;
         bytes.extend((self.cells.len() as u32).to_le_bytes());
         for cell in &self.cells {
             for axis in &cell.axes {
@@ -53,7 +54,7 @@ impl Summary {
             return Err(INVALID);
         }
         let mut data = frame
-            .strip_prefix(header(&self.policy, id)?.as_slice())
+            .strip_prefix(header(&self.policy, id, self.version())?.as_slice())
             .ok_or(INVALID)?;
         let count = u32::from_le_bytes(take(&mut data)?) as usize;
         if !(1..=MAX_CELLS).contains(&count)

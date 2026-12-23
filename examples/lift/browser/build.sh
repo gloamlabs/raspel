@@ -11,4 +11,9 @@ cp examples/lift/balance.rpl examples/lift/balance.ras examples/lift/tail.ras "$
 sed 's/1999999/2000000/' examples/lift/tail.rpl > "$out/tail.rpl"
 compiler/target/debug/raspelc certify --lift "$out/balance.rpl" "$out/balance.ras" -o "$out/balance"
 compiler/target/debug/raspelc certify --analysis "$out/tail.rpl" "$out/tail.ras" -o "$out/tail"
+cp examples/lift/composition/balance.rpl "$out/quotes.rpl"
+for k in 49 50; do
+    cp "examples/lift/composition/quote-$k.ras" "$out/"
+    compiler/target/debug/raspelc certify --lift "$out/quotes.rpl" "$out/quote-$k.ras" -o "$out/quote-$k"
+done
 printf 'Serve locally with python3 -m http.server 8765 --bind 127.0.0.1 --directory "%s"\n' "$out"

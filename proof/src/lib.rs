@@ -122,7 +122,7 @@ fn inspect(
     proof: &[u8],
     leaf: impl FnMut(&Graph, &[cover::Span]) -> Result<()>,
 ) -> Result<()> {
-    // The composition format has no probability state. It accepts v1 only.
+    // Deterministic replay accepts only v1. Measured replay has a separate entry point.
     let tree = frame(MAGIC, policy, program, module, proof)?;
     let graph = source::parse(policy, program)?;
     let validation = graph.validation();

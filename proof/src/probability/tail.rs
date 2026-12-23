@@ -4,7 +4,7 @@ use super::{Graph, Limit, Nat, Ratio, Result, Span, LIMIT};
 use crate::{Op, Ty};
 use std::collections::BTreeSet;
 
-pub(super) struct Tail {
+pub(crate) struct Tail {
     cuts: Vec<u64>,
     survival: Vec<Nat>,
 }
@@ -55,6 +55,10 @@ impl Tail {
             }
         }
         let axes = g.code[..g.inputs].iter().filter(|v| v.0 == Ty::Int).count();
+        Self::from_cuts(cuts, axes)
+    }
+
+    fn from_cuts(cuts: Vec<u64>, axes: usize) -> Result<Self> {
         let mut denominator = Nat::from(1u8);
         for k in &cuts {
             denominator *= k + 1;
@@ -65,6 +69,54 @@ impl Tail {
         let mut survival: Vec<_> = cuts.iter().map(|k| &denominator / (k + 1)).collect();
         survival.push(Nat::ZERO);
         Ok(Self { cuts, survival })
+    }
+
+    // Different programs may have different literal cuts. Map local ranks
+    // to ordered absolute coordinates before intersecting their partitions.
+    // Zero maps to MIN, 2^63 maps to zero, MAX marks the infinite endpoint.
+    pub fn absolute(&self, Span(lo, hi): Span) -> Result<Span> {
+        let point = |k: u64| (i128::from(k) + i128::from(i64::MIN)) as i64;
+        let first = *self.cuts.get(lo as usize).ok_or("bad count rank")?;
+        let last = self
+            .cuts
+            .get(hi as usize + 1)
+            .map_or(i64::MAX, |&k| point(k) - 1);
+        Ok(Span(point(first), last))
+    }
+
+    fn bounds(Span(lo, hi): Span) -> Result<(u64, Option<u64>)> {
+        if lo > 0 || (hi >= 0 && hi != i64::MAX) || lo > hi {
+            return Err("bad count interval");
+        }
+        let index = |x: i64| (i128::from(x) - i128::from(i64::MIN)) as u64;
+        Ok((index(lo), (hi != i64::MAX).then(|| index(hi + 1))))
+    }
+
+    pub fn common(axes: usize, spans: impl Iterator<Item = Span>) -> Result<Self> {
+        let mut starts = BTreeSet::from([0]);
+        for span in spans {
+            let (lo, end) = Self::bounds(span)?;
+            starts.insert(lo);
+            starts.extend(end);
+        }
+        Self::from_cuts(starts.into_iter().collect(), axes)
+    }
+
+    pub fn ranks(&self, span: Span) -> Result<Span> {
+        let (lo, end) = Self::bounds(span)?;
+        let rank = |k| {
+            self.cuts
+                .binary_search(&k)
+                .map(|i| i as i64)
+                .map_err(|_| "missing count cut")
+        };
+        Ok(Span(
+            rank(lo)?,
+            match end {
+                Some(k) => rank(k)? - 1,
+                None => self.last(),
+            },
+        ))
     }
 
     pub fn last(&self) -> i64 {

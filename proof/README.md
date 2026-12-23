@@ -2,7 +2,7 @@
 
 A recipient can check an exact WebAssembly module against an expected Raspel policy and the complete program before running it. The recipient builds this small Rust verifier independently. Exact probability arithmetic uses the locked `num-bigint` dependency. No Raspel compiler, solver, private input, signature or remote service participates in verification.
 
-For [symbolic probability](PROBABILITY.md), use RSPP v2 for measured machine programs or RSPA v1 for analysis of unbounded counts. Both check one complete program. The rest of this document describes deterministic RSPP v1.
+For [symbolic probability](PROBABILITY.md), use RSPP v2 for measured machine programs or RSPA v1 for analysis of unbounded counts. Both check one complete program. [Compose measured summaries](MEASURED-COMPOSITION.md) to check multiple programs over the same inputs. The rest of this document describes deterministic RSPP v1.
 
 For multiple deterministic executions, [compose verified summaries](COMPOSITION.md) to check the cumulative disclosure without reopening old programs.
 

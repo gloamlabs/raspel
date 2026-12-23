@@ -1,11 +1,14 @@
 //! For deterministic fixed inputs, equality of joint transcripts is the
 //! intersection of the two equality relations. Each label is local to one
 //! scope and one operand. Never compare numeric labels across operands.
+mod measured;
 mod snapshot;
 use super::{
     cover::{self, Groups, Span},
     Graph, Op, Result, Ty,
 };
+use crate::probability::{Rules, Tail};
+use measured::Model;
 pub use snapshot::MAX_SNAPSHOT;
 use std::collections::BTreeMap;
 
@@ -37,6 +40,7 @@ pub struct Summary {
     inputs: usize,
     rules: Vec<Rule>,
     cells: Vec<Cell>,
+    model: Option<Model>,
 }
 
 fn intern<T: Ord>(map: &mut BTreeMap<T, u32>, key: T) -> u32 {
@@ -61,12 +65,28 @@ struct Builder {
     cost: usize,
 }
 impl Builder {
-    fn new(policy: &str, g: &Graph) -> Self {
+    fn record(
+        builder: &mut Option<Self>,
+        policy: &str,
+        g: &Graph,
+        row: &[Span],
+        rules: Option<&Rules>,
+        tail: Option<&Tail>,
+    ) -> Result<()> {
+        let current = match builder {
+            Some(b) => b,
+            None => builder.insert(Self::new(policy, g, rules)?),
+        };
+        current.leaf(g, row, tail)
+    }
+
+    fn new(policy: &str, g: &Graph, probability: Option<&Rules>) -> Result<Self> {
         let mut summary = Summary {
             policy: policy.into(),
             inputs: g.inputs,
             rules: vec![],
             cells: vec![],
+            model: None,
         };
         let mut indices = vec![];
         let mut needed = vec![];
@@ -74,13 +94,14 @@ impl Builder {
         for (scope, s) in g.scopes.iter().enumerate() {
             // Authority composes. A scope needs no other tracking if its
             // budget covers every possible input at a fixed baseline and
-            // it has no support requirements. A zero-bit policy is also
+            // it has no support or probability requirements. A zero-bit policy is also
             // closed under composition since each trace is fixed by K.
             let free: u32 = (0..g.inputs)
                 .filter(|i| !s.known.contains(i))
                 .map(|i| if g.code[i].0 == Ty::Int { 64 } else { 1 })
                 .sum();
-            if s.targets.is_empty() && s.bits.is_none_or(|b| b == 0 || b >= free) {
+            let measured = probability.is_some_and(|r| r.limits.iter().any(|l| l.scope == scope));
+            if !measured && s.targets.is_empty() && s.bits.is_none_or(|b| b == 0 || b >= free) {
                 continue;
             }
             summary.rules.push(Rule {
@@ -96,6 +117,12 @@ impl Builder {
             needed.extend(s.targets.iter().map(|t| t.0).filter(|&i| i >= g.inputs));
             cost += 8 + s.known.len() + s.trace.len() + s.targets.len();
         }
+        if let Some(rules) = probability {
+            let model = Model::new(g, rules, &indices)?;
+            cost += model.extra.len();
+            needed.extend_from_slice(&model.extra);
+            summary.model = Some(model);
+        }
         needed.sort_unstable();
         needed.dedup();
         let mut dependencies = vec![0; g.code.len()];
@@ -108,7 +135,7 @@ impl Builder {
                 Op::Select(t, a, b) => dependencies[t] | dependencies[a] | dependencies[b],
             };
         }
-        Self {
+        Ok(Self {
             summary,
             indices,
             needed,
@@ -116,10 +143,10 @@ impl Builder {
             work: 4_000_000,
             storage: MAX_FIELDS,
             cost,
-        }
+        })
     }
 
-    fn leaf(&mut self, g: &Graph, initial: &[Span]) -> Result<()> {
+    fn leaf(&mut self, g: &Graph, initial: &[Span], tail: Option<&Tail>) -> Result<()> {
         // A structural proof can cover a varying output with a single
         // leaf. Split locally until every tracked key is exact. Only the
         // new program is available here. Children inherit legality.
@@ -166,6 +193,14 @@ impl Builder {
                             .map(|t| scratch[t.0].0),
                     );
                 }
+                if let Some(model) = &self.summary.model {
+                    cell.facts.extend(key(&model.extra));
+                    if let Some(tail) = tail {
+                        for &i in &model.counts {
+                            cell.axes[i] = tail.absolute(cell.axes[i])?;
+                        }
+                    }
+                }
                 self.summary.cells.push(cell);
             }
             let Some(axes) = pending.pop() else {
@@ -185,9 +220,7 @@ impl Summary {
     pub fn verify(policy: &str, program: &str, module: &[u8], proof: &[u8]) -> Result<Self> {
         let mut builder = None;
         super::inspect(policy, program, module, proof, |g, row| {
-            builder
-                .get_or_insert_with(|| Builder::new(policy, g))
-                .leaf(g, row)
+            Builder::record(&mut builder, policy, g, row, None, None)
         })?;
         let mut result = builder.ok_or("empty domain")?.summary;
         result.compact();
@@ -203,7 +236,7 @@ impl Summary {
     /// The caller binds both operands to the same subjects and fixed values.
     /// On error neither operand changes. Publish only after committing success.
     pub fn compose(&self, next: &Self) -> Result<Self> {
-        if self.policy != next.policy {
+        if self.policy != next.policy || self.version() != next.version() {
             return Err("policy mismatch");
         }
         next.refine(&self.cells)
@@ -214,6 +247,7 @@ impl Summary {
             return Err(LIMIT);
         }
         let cost = 1
+            + self.model.as_ref().map_or(0, |m| m.extra.len())
             + self.inputs
             + self
                 .rules
@@ -263,10 +297,14 @@ impl Summary {
             policy: self.policy.clone(),
             inputs: self.inputs,
             rules: self.rules.clone(),
+            model: self.model.clone(),
             cells,
         };
         result.compact();
         result.check_classes()?;
+        if let Some(model) = &result.model {
+            model.check(&result.cells)?;
+        }
         Ok(result)
     }
 
