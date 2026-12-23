@@ -12,6 +12,7 @@ use crate::probability::{Rules, Tail};
 use measured::Model;
 pub use snapshot::MAX_SNAPSHOT;
 use std::collections::BTreeMap;
+pub(crate) use temporal::PlanBudget;
 pub use temporal::{TemporalSession, TransitionRow, WeightedShift};
 
 const LIMIT: &str = "composition limit";

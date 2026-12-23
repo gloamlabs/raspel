@@ -20,6 +20,10 @@ pub fn certify_temporal(
     for step in schedule {
         match step {
             TemporalStep::Advance => proof.push(0),
+            TemporalStep::AdvanceBy(n) => {
+                proof.push(2);
+                proof.extend(n.to_le_bytes());
+            }
             TemporalStep::Release(source) => {
                 let certificate = certify_lift(policy, source)?;
                 proof.push(1);

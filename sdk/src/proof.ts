@@ -82,6 +82,7 @@ export interface TransitionRow {
 }
 
 export type TemporalStep = { readonly kind: "advance" } |
+  { readonly kind: "advanceBy", readonly ticks: bigint } |
   { readonly kind: "release", readonly program: string, readonly wasm: Uint8Array }
 
 /** Check a complete, pinned schedule without running code or updating storage. */
@@ -93,7 +94,7 @@ export async function verifyTemporalPlan(
   if (typeof policy !== "string" || policy.length > 32768 ||
       !(proof instanceof Uint8Array) || proof.byteLength > 1048576 ||
       !Array.isArray(kernel) || !kernel.length || kernel.length > 1024 ||
-      !Array.isArray(steps) || !steps.length || steps.length > 64) invalid()
+      !Array.isArray(steps) || !steps.length || steps.length > 4096) invalid()
   // The verifier buffer is shared by the expected schedule and the proof.
   const buf = new Uint8Array(1048576)
   const view = new DataView(buf.buffer)
@@ -133,11 +134,22 @@ export async function verifyTemporalPlan(
       for (const delta of branch.by) signed(delta)
     }
   }
-  byte(steps.length)
+  if (steps.length > 64) {
+    byte(0)
+    word(steps.length)
+  } else byte(steps.length)
   const encode = new TextEncoder()
   const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
   for (const step of steps) {
     if (step.kind === "advance") { byte(0); continue }
+    if (step.kind === "advanceBy") {
+      const ticks = step.ticks
+      if (typeof ticks !== "bigint" || ticks < 2n || ticks > 0xffffffffffffffffn) invalid()
+      byte(2)
+      view.setBigUint64(pos, ticks, true)
+      pos += 8
+      continue
+    }
     if (step.kind !== "release" || typeof step.program !== "string" || step.program.length > 32768 ||
         !(step.wasm instanceof Uint8Array) || step.wasm.length > 131072) invalid()
     const source = encode.encode(step.program)

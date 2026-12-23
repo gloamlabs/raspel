@@ -1,7 +1,8 @@
 // Trusted request fields are separate from the untrusted RSPT proof.
 // Parse bounded little-endian fields and reject any trailing bytes.
 use raspel_proof::{
-    verify_temporal, TemporalStep, TransitionRow, WeightedShift, MAX_ARTIFACT, MAX_SOURCE,
+    verify_temporal, TemporalStep, TransitionRow, WeightedShift, MAX_ARTIFACT, MAX_RECORDS,
+    MAX_SOURCE,
 };
 
 struct Reader<'a>(&'a [u8]);
@@ -63,15 +64,25 @@ pub(super) fn check(data: &[u8], policy: usize, request: usize) -> Option<()> {
         }
         kernel.push(TransitionRow { from, branches });
     }
-    let count = r.byte()?;
-    if !(1..=64).contains(&count) {
-        return None;
-    }
+    let count = match r.byte()? {
+        0 => {
+            let count = r.u32()? as usize;
+            if !(65..=MAX_RECORDS).contains(&count) {
+                return None;
+            }
+            count
+        }
+        n @ 1..=64 => usize::from(n),
+        _ => return None,
+    };
     let mut steps = vec![];
     let mut modules = vec![];
     for _ in 0..count {
         match r.byte()? {
             0 => steps.push(TemporalStep::Advance),
+            2 => steps.push(TemporalStep::AdvanceBy(u64::from_le_bytes(
+                r.take(8)?.try_into().ok()?,
+            ))),
             1 => {
                 steps.push(TemporalStep::Release(
                     std::str::from_utf8(r.bytes(MAX_SOURCE)?).ok()?,

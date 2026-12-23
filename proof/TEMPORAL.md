@@ -5,7 +5,7 @@ may have changed. Both the old answer and the update model affect what
 the shop can learn today. A bound on today's answer alone misses that
 connection.
 
-RSPT v1 carries a fixed schedule of independently checked [machine
+RSPT carries a fixed schedule of independently checked [machine
 certificates](PROBABILITY.md) and silent updates. The Rust verifier checks
 **every prefix against every epoch in that prefix**. It receives no actual
 balances. The host supplies the expected policy, programs, update model
@@ -118,11 +118,78 @@ per-point weights over the historical axes and reuses the
 It checks mass conservation, lifetime budgets, support and all lift rules
 before changing the revision. Rejection leaves the old tables intact.
 
-With a fair bit independently refreshed on every tick and a constant
-transcript, 64 epochs represent $2^{64}$ paths. Each of 63 past tables
-contains four bit pairs, and the current table contains two, for 254
-weighted rows. This is a specific example. Storage can grow with epochs,
-partitions and transcript classes.
+## Bounded memory across long histories
+
+An epoch creates an obligation to protect a past value against every
+future transcript. Two epochs can share storage when answering all
+those questions will stay equivalent. This lets a session retain a
+**set of distinct joint tables** and mark one as current. Age alone
+never permits removal.
+
+For an integer table $M$ let $N(M)$ divide its weights by their greatest
+common divisor. Keys include the current box, historical box, baseline
+and derived facts, and all scope labels. Equality is exact, including
+the weights. Two tables with the same support can have different lift.
+
+**Why sharing works.** Positive rescaling preserves the normalized
+joint law, legal support, budgets and every robust lift comparison.
+The contaminating distribution may place its mass on the same supported
+events before and after rescaling. Both transport and release refinement
+are homogeneous. If $M'=cM$ for $c>0$, then for either operation $T$,
+
+$$
+N(T(M')) = N(cT(M)) = N(T(M)).
+$$
+
+Local label assignment depends only on the ordered keys and the next
+release. Hence equal representatives stay equal under any allowed
+continuation, by induction. Each rule checks a single epoch at a time,
+so duplicate checks contribute the same Boolean result. The distinguished
+current representative also generates the next current table, even if
+some historical epochs share it. The verifier checks each table's mass
+against its own predecessor **before** removing a common factor.
+
+**Skipping silent cycles.** Let $F$ be one checked tick on the sorted
+set and its current representative. Suppose $F^a(S)=F^{a+p}(S)$ for
+$p>0$ and all intervening ticks passed. Under the pinned kernel and rules,
+the next $p$ checks repeat. The verifier uses Brent's cycle detection
+with one saved state, skips complete verified periods and evaluates the
+remaining tail. No prover supplies a period. Equality compares the full
+state, including correlations with the past. A release ends the run.
+Logical epoch and revision advance by the requested count with checked
+u64 arithmetic. A rejected run leaves both counters and all tables intact.
+
+### Reproduce the long run
+
+```sh
+cargo run --locked --manifest-path compiler/Cargo.toml --example bounded_temporal
+```
+
+With an independently refreshed fair bit and a constant transcript, the
+[example](../compiler/examples/bounded_temporal.rs) verifies one billion
+ticks in a 254-byte RSPT v2 proof, excluding the Wasm module and trusted
+request. Every past bit has the same four equally likely pairs with the
+current bit. The current table has two diagonal pairs. Six rows suffice
+even at tick one billion. The old representation used 254 rows at tick 63.
+
+In the [interactive rotation demo](../sdk/README.md#check-a-temporal-plan),
+a private counter cycles through six values. Two identical threshold
+releases six billion ticks apart fit the policy. One extra tick makes
+two negative answers identify the initial value 0. This exercises the
+remainder after a cycle skip.
+
+A different [regression test](../compiler/tests/temporal_probability.rs)
+starts with independent bits $(a,b)$ and repeatedly applies
+$(a,b) \\mapsto (a \\lor b,0)$. Only the original $b$ is uncertain.
+The signal $a$ at tick one billion can still expose it. The verifier
+rejects that release even though every later secret is constant.
+
+**Where the optimization stops.** A bit with a small positive flip
+probability $q<1/2$ has correlation $(1-2q)^k$ with its value $k$ ticks
+ago under the uniform stationary law. These joint tables are all distinct.
+This method keeps each one until a resource limit blocks the operation.
+There is no rounding, sliding window or general constant-size exact
+representation promised for arbitrary kernels.
 
 ## Contract and wire format
 
@@ -138,16 +205,19 @@ partitions and transcript classes.
   Wasm modules in release order and the proof. Every standalone RSPP v2
   proof must also pass under the initial policy. This can conservatively
   reject a release that would pass only under a later distribution.
-* The [wire format](src/plan.rs) starts with ASCII `RSPT` and byte 1.
+* The [wire format](src/plan.rs) starts with ASCII `RSPT` and a version byte.
   Integers are little-endian. A u32 row count precedes each row's u8 axis
   count, i64 endpoint pairs, u32 branch count and branches of u32 weight
-  followed by one i64 offset per axis. A u8 step count follows. Byte 0
-  advances time. Byte 1 carries a u32 length and an RSPP v2 proof binding
+  followed by one i64 offset per axis. Version 1 retains the u8 record
+  count for up to 64 ordinary records. Use version 2 exactly when there
+  are more records or any `AdvanceBy` run. It uses a u32 record count.
+  Record 0 advances once. Record 2 carries a u64 count of at least two
+  silent ticks. Record 1 carries a u32 length and an RSPP v2 proof binding
   the policy, program and exact module. The verifier rejects trailing
   data, missing modules and a schedule that starts with an update.
 * The returned Rust session represents the proposed final prefix.
-  Alternatively use `TemporalSession::start`, then `advance` or `admit`
-  with the expected revision. Both operations check the revision before
+  Alternatively use `TemporalSession::start`, then `advance`, `advance_by` or
+  `admit` with the expected revision. Each checks the revision before
   mutating the in-memory session. `permits_update` can check a concrete
   old/new pair locally. It establishes membership only. The caller must
   implement the declared sampling process and keep outcomes private.
@@ -167,11 +237,19 @@ A real event that has already happened cannot be undone by a refusal.
 Check modeled updates before committing them and block further disclosure
 if the actual state leaves the model.
 
-A plan has at most 64 steps and a 1 MiB proof. An incremental session
-has at most 64 epochs. Kernel limits include 1,024 rows and 4,096 branches.
-Operations also cap intersections, weighted table size and projection work.
-Failure to finish blocks admission. A verified plan is no evidence of actual
-execution, freshness or honest sampling. The host must enforce module
+A plan allows 4,096 records and a 1 MiB proof. Kernel limits include
+1,024 rows and 4,096 branches. A live call or a whole portable plan may
+evaluate up to 4,096 actual ticks. Tick and release refinements share
+64 million units for pair checks, generated fields and projections. Skipped periods
+cost no evaluated ticks. Each transition also caps rows per table at
+4,096, normalized weights at 4,096 bits and generated storage at 131,072
+field units including integer limbs. These limits measure work and storage units.
+Process memory also includes allocation and temporary state. A session
+can continue across calls while its representation fits and its counters
+have room. Failure blocks admission.
+
+A verified plan establishes model safety only. Execution, freshness and
+honest sampling remain host responsibilities. The host must enforce module
 identity, epoch binding, transcript routing and durable, rollback-resistant
 ordering. This in-memory implementation has no automatic recovery or
 witness integration.

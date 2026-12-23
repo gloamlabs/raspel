@@ -1,4 +1,4 @@
-//! One exact joint marginal per protected epoch, never a list of paths.
+//! One exact joint marginal per distinct obligation, plus a designated current table.
 //! Each row pairs a historical box with its translated current image.
 //! All points in a row have the same per-point weight and transcript.
 mod kernel;
@@ -12,7 +12,33 @@ use num_bigint::BigUint as Nat;
 use std::collections::BTreeMap;
 
 const LIMIT: &str = "temporal probability limit";
-const MAX_EPOCHS: usize = 64;
+const MAX_WEIGHT_BITS: u64 = 4096;
+const MAX_PROJECTIONS: usize = 1_000_000;
+// Charge evaluated ticks (including a cycle tail) and release refinements.
+// Share these limits across all records in a single portable proof.
+pub(crate) struct PlanBudget {
+    ticks: usize,
+    work: usize,
+}
+
+impl Default for PlanBudget {
+    fn default() -> Self {
+        Self {
+            ticks: 4096,
+            work: 64_000_000,
+        }
+    }
+}
+
+impl PlanBudget {
+    fn charge(&mut self, work: Work) -> Result<()> {
+        let cost = (MAX_PAIRS - work.pairs)
+            + (MAX_FIELDS - work.fields)
+            + (MAX_PROJECTIONS - work.projections);
+        self.work = self.work.checked_sub(cost).ok_or(LIMIT)?;
+        Ok(())
+    }
+}
 
 struct Work {
     pairs: usize,
@@ -24,7 +50,7 @@ impl Default for Work {
         Self {
             pairs: MAX_PAIRS,
             fields: MAX_FIELDS,
-            projections: 1_000_000,
+            projections: MAX_PROJECTIONS,
         }
     }
 }
@@ -52,12 +78,59 @@ fn intersection(a: &[Span], b: &[Span]) -> Option<Vec<Span>> {
     })
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Pair {
     now: Vec<Span>,
     then: Cell,
 }
 type Table = BTreeMap<Pair, Nat>;
+
+fn mass(table: &Table) -> Nat {
+    table
+        .iter()
+        .map(|(pair, w)| volume(&pair.then.axes) * w)
+        .sum()
+}
+
+// Every comparison is invariant to a common positive scale *within* a
+// marginal. Check the raw transport before dividing all weights by their GCD.
+fn normalize(table: &mut Table, expected: Nat) -> Result<()> {
+    if expected == Nat::ZERO || mass(table) != expected {
+        return Err("temporal probability mass changed");
+    }
+    let mut divisor = Nat::ZERO;
+    for w in table.values() {
+        let mut rhs = w.clone();
+        while rhs != Nat::ZERO {
+            let remainder = divisor % &rhs;
+            divisor = rhs;
+            rhs = remainder;
+        }
+        if divisor.bits() == 1 {
+            break;
+        }
+    }
+    for w in table.values_mut() {
+        if divisor.bits() > 1 {
+            *w /= &divisor;
+        }
+        if w.bits() > MAX_WEIGHT_BITS {
+            return Err(LIMIT);
+        }
+    }
+    Ok(())
+}
+
+// A single representative suffices for identical future obligations.
+// Never move the current table out of its distinguished final position.
+fn compact(history: &mut Vec<Table>) -> Result<()> {
+    let current = history.pop().ok_or("empty temporal history")?;
+    history.retain(|table| table != &current);
+    history.sort_unstable();
+    history.dedup();
+    history.push(current);
+    Ok(())
+}
 
 impl Pair {
     // Restrict both boxes by exactly the same offsets. The cumulative
@@ -119,7 +192,7 @@ pub struct TemporalSession {
     template: Summary,
     kernel: Kernel,
     history: Vec<Table>,
-    total: Nat,
+    epoch: u64,
     revision: u64,
 }
 
@@ -150,19 +223,24 @@ impl TemporalSession {
             )?;
             cell.labels.fill(0);
         }
+        normalize(&mut initial, total)?;
         template.compact();
         let kernel = Kernel::validate(&template, kernel)?;
         Ok(Self {
             template,
             kernel,
             history: vec![initial],
-            total,
+            epoch: 0,
             revision: 0,
         })
     }
 
-    pub fn epoch(&self) -> usize {
-        self.history.len() - 1
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    /// Distinct obligations retained, including the current epoch.
+    pub fn obligations(&self) -> usize {
+        self.history.len()
     }
     pub fn revision(&self) -> u64 {
         self.revision
@@ -201,7 +279,19 @@ impl TemporalSession {
         module: &[u8],
         proof: &[u8],
     ) -> Result<()> {
+        self.admit_metered(expected, program, module, proof, &mut PlanBudget::default())
+    }
+
+    pub(crate) fn admit_metered(
+        &mut self,
+        expected: u64,
+        program: &str,
+        module: &[u8],
+        proof: &[u8],
+        budget: &mut PlanBudget,
+    ) -> Result<()> {
         self.check_revision(expected)?;
+        let revision = expected.checked_add(1).ok_or(LIMIT)?;
         let next = candidate(&self.template.policy, program, module, proof)?;
         let mut work = Work::default();
         let mut history = Vec::new();
@@ -226,22 +316,72 @@ impl TemporalSession {
                     accumulate(&mut out, cut, then, weight.clone(), &mut work)?;
                 }
             }
+            normalize(&mut out, mass(old))?;
             history.push(out);
         }
-        self.commit(history, self.total.clone(), work)
+        compact(&mut history)?;
+        self.validate(&history, &mut work)?;
+        budget.charge(work)?;
+        self.revision = revision;
+        self.history = history;
+        Ok(())
     }
 
     /// Check a silent public tick before committing it. Even without a
     /// release, an earlier answer may already determine a new secret.
     pub fn advance(&mut self, expected: u64) -> Result<()> {
+        self.advance_by(expected, 1)
+    }
+
+    /// Atomically check a nonempty run of silent ticks. Skip only cycles
+    /// witnessed by structural equality of the entire normalized state.
+    pub fn advance_by(&mut self, expected: u64, ticks: u64) -> Result<()> {
+        self.advance_metered(expected, ticks, &mut PlanBudget::default())
+    }
+
+    pub(crate) fn advance_metered(
+        &mut self,
+        expected: u64,
+        ticks: u64,
+        budget: &mut PlanBudget,
+    ) -> Result<()> {
         self.check_revision(expected)?;
-        if self.history.len() >= MAX_EPOCHS {
-            return Err(LIMIT);
+        if ticks == 0 {
+            return Err("empty temporal run");
         }
+        let revision = expected.checked_add(ticks).ok_or(LIMIT)?;
+        let epoch = self.epoch.checked_add(ticks).ok_or(LIMIT)?;
+        let mut remaining = ticks;
+        let mut state = self.history.clone();
+        // Brent's cycle detector needs one anchor regardless of elapsed time.
+        // Each step to a repeated state has already passed all policy checks.
+        let mut anchor = state.clone();
+        let mut power = 1u64;
+        let mut period = 0;
+        while remaining > 0 {
+            budget.ticks = budget.ticks.checked_sub(1).ok_or(LIMIT)?;
+            state = self.tick(&state, budget)?;
+            remaining -= 1;
+            period += 1;
+            if state == anchor {
+                remaining %= period;
+            } else if period == power {
+                anchor.clone_from(&state);
+                power = power.saturating_mul(2);
+                period = 0;
+            }
+        }
+        self.history = state;
+        self.epoch = epoch;
+        self.revision = revision;
+        Ok(())
+    }
+
+    fn tick(&self, previous: &[Table], budget: &mut PlanBudget) -> Result<Vec<Table>> {
         let mut work = Work::default();
         let mut history = Vec::new();
         let mut fresh = Table::new();
-        for (i, old) in self.history.iter().enumerate() {
+        for (i, old) in previous.iter().enumerate() {
             let mut out = Table::new();
             for (pair, weight) in old {
                 for edge in &self.kernel.edges {
@@ -251,7 +391,7 @@ impl TemporalSession {
                     };
                     let image = shift(&cut, &edge.by, false)?;
                     let mass = weight * edge.weight;
-                    if i == self.epoch() {
+                    if i + 1 == previous.len() {
                         let current = Cell {
                             axes: image.clone(),
                             labels: pair.then.labels.clone(),
@@ -262,37 +402,36 @@ impl TemporalSession {
                     accumulate(&mut out, image, pair.restrict(&cut)?, mass, &mut work)?;
                 }
             }
+            let expected = mass(old) * self.kernel.scale;
+            if i + 1 == previous.len() {
+                normalize(&mut fresh, expected.clone())?;
+            }
+            normalize(&mut out, expected)?;
             history.push(out);
         }
         history.push(fresh);
-        self.commit(history, &self.total * self.kernel.scale, work)
+        compact(&mut history)?;
+        self.validate(&history, &mut work)?;
+        budget.charge(work)?;
+        Ok(history)
     }
 
-    fn commit(&mut self, history: Vec<Table>, total: Nat, mut work: Work) -> Result<()> {
+    fn validate(&self, history: &[Table], work: &mut Work) -> Result<()> {
         let model = self
             .template
             .model
             .as_ref()
             .ok_or("missing temporal measure")?;
-        for table in &history {
-            let mut observed = Nat::ZERO;
+        for table in history {
             let mut cells = Vec::with_capacity(table.len());
             let mut weights = Vec::with_capacity(table.len());
             for (pair, weight) in table {
-                observed += volume(&pair.then.axes) * weight;
                 cells.push(pair.then.clone());
                 weights.push(weight.clone());
-            }
-            if observed != total {
-                return Err("temporal probability mass changed");
             }
             self.template.check_classes(&cells)?;
             model.check_weighted(&cells, Some(&weights), &mut work.projections)?;
         }
-        let revision = self.revision.checked_add(1).ok_or(LIMIT)?;
-        self.history = history;
-        self.total = total;
-        self.revision = revision;
         Ok(())
     }
 }

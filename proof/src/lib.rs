@@ -5,7 +5,7 @@ mod compose;
 pub use compose::{Summary, TemporalSession, TransitionRow, WeightedShift, MAX_SNAPSHOT};
 mod cover;
 mod plan;
-pub use plan::{temporal_header, verify_temporal, TemporalStep, MAX_PLAN};
+pub use plan::{temporal_header, verify_temporal, TemporalStep, MAX_PLAN, MAX_RECORDS};
 mod probability;
 mod source;
 mod wasm;

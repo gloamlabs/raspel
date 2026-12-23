@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src 'self'; connect-src 'self'">
+<title>Raspel · Six billion updates</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f4ef;color:#15171a;font:16px/1.5 system-ui,sans-serif;margin:auto;width:min(90%,880px);padding:6vh 0}
+header,nav,footer{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header{font-weight:700;font-size:21px}
+header small{margin-left:auto}
+small,footer{color:#595953;font-size:14px;font-weight:400}
+mark{width:33px;height:22px;background:linear-gradient(#15171a 25%,transparent 25% 38%,#15171a 38% 63%,transparent 63% 75%,#e94b2a 75%)}
+h1{font-size:clamp(35px,5vw,58px);letter-spacing:-.055em;line-height:1.1;margin:6vh 0 16px}
+p{max-width:71ch;margin:0 0 24px;color:#474844}
+nav{border-block:1px solid #d1cec6;padding:12px 0;gap:6px}
+nav span{margin-right:auto;font-weight:600;font-variant-numeric:tabular-nums}
+button{background:transparent;color:inherit;font:inherit;cursor:pointer;padding:8px 12px;border:0;border-radius:5px}
+button[aria-pressed=true]{color:white;background:#15171a}
+button:disabled{cursor:wait}
+table{border-spacing:4px;width:100%;margin:24px 0 12px;table-layout:fixed}
+td,th{text-align:center;height:41px;font-weight:500}
+th{text-align:left;width:24%;color:#595953}
+td{background:#eae8e2;font-variant-numeric:tabular-nums}
+td.selected{background:#202225;color:#fff}
+td.single{background:#cc3b20;color:#fff}
+output{display:block;font-size:22px;letter-spacing:-.02em;font-weight:600;margin:26px 0 8px}
+output[data-state=pass]{color:#176241}
+output[data-state=blocked]{color:#ac381d}
+footer{border-top:1px solid #ccc;padding-top:16px}
+a{color:inherit;margin-left:auto}
+@media(max-width:620px){nav span{width:100%}nav button{flex:1;padding:9px 5px}table{font-size:14px}th{width:28%}}
+</style>
+<header><mark aria-hidden="true"></mark>Raspel <small>Temporal probability</small></header>
+<main>
+<h1>Six billion updates later</h1>
+<p>A private counter starts at a random value from 0 to 5. Each tick adds one and wraps 5 back to 0. A shop asks twice whether the value is at least 2. Change the time between questions to see what the answers reveal.</p>
+<nav aria-label="Additional ticks"><span id="ticks"></span></nav>
+<table aria-label="Six possible histories">
+<tr><th>Start</th></tr><tr><th>Later</th></tr><tr><th>Answers</th></tr>
+</table>
+<small>Each column is one possible history. Highlighted columns share the least common answer pair. Y means yes, N means no.</small>
+<output aria-live="polite" id="result">Loading the local verifier…</output>
+<p id="why"></p>
+</main>
+<footer>RSPT v2 · Local WebAssembly verification <a href="index.html">Two days, one wallet →</a></footer>
+<script type="module">
+import {verifyTemporalPlan} from "./proof.js"
+const el = id => document.getElementById(id)
+const result = el("result")
+const read = async name => {
+  const response = await fetch(name)
+  if (!response.ok) throw Error()
+  return new Uint8Array(await response.arrayBuffer())
+}
+const text = async name => new TextDecoder().decode(await read(name))
+const kernel = [
+  {from:[[0n,4n]], branches:[{by:[1n],weight:3}]},
+  {from:[[5n,5n]], branches:[{by:[-5n],weight:3}]}
+]
+try {
+  const policy = await text("wallet.rpl")
+  const step = {kind:"release",program:await text("at-least-2.ras"),wasm:await read("long/threshold.wasm")}
+  const indices = [0,1,2,3,4,5]
+  const buttons = indices.map(i => {
+    const button = document.createElement("button")
+    button.textContent = "+" + i
+    button.onclick = () => check(i)
+    document.querySelector("nav").append(button)
+    return button
+  })
+  async function check(offset) {
+    const ticks = 6000000000n + BigInt(offset)
+    el("ticks").textContent = ticks.toLocaleString("en-US") + " ticks"
+    buttons.forEach((b,i) => { b.disabled = true; b.setAttribute("aria-pressed",String(i === offset)) })
+    const later = indices.map(n => (n + offset) % 6)
+    const answer = n => n >= 2 ? "Y" : "N"
+    const pairs = indices.map(n => answer(n) + answer(later[n]))
+    const count = pair => pairs.filter(p => p === pair).length
+    const rare = pairs.reduce((a,b) => count(a) <= count(b) ? a : b)
+    const single = count(rare) === 1
+    document.querySelectorAll("tr").forEach((row,i) => {
+      row.querySelectorAll("td").forEach(td => td.remove())
+      for (const n of indices) {
+        const cell = row.insertCell()
+        cell.textContent = [indices,later,pairs][i][n]
+        if (pairs[n] === rare) cell.className = single ? "single" : "selected"
+      }
+    })
+    el("why").textContent = single
+      ? "One answer pair identifies the exact starting value. Its worst-case lift is 8×, above the 5⅓× limit."
+      : "Every answer pair leaves at least two possible starting values. With 25% uncertainty the worst-case lift is 5⅓×, exactly the policy limit."
+    result.dataset.state = ""
+    result.textContent = "Verifying…"
+    try {
+      const proof = await read("long/rotation-" + offset + ".rproof")
+      await verifyTemporalPlan(policy,kernel,[step,{kind:"advanceBy",ticks},step],proof)
+      result.dataset.state = "pass"
+      result.textContent = "Verified · Both questions fit the policy"
+    } catch {
+      result.dataset.state = "blocked"
+      result.textContent = "Blocked · The plan did not verify"
+    } finally {
+      buttons.forEach(b => { b.disabled = false })
+    }
+  }
+  await check(0)
+} catch {
+  result.textContent = "Unable to load the demo. Serve the complete bundle over localhost."
+}
+</script>
+</html>

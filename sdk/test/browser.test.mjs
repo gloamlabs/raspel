@@ -164,8 +164,16 @@ function temporalExample() {
     const dir = join(tmp, "bundle")
     execFileSync("cargo", ["run", "--locked", "--quiet", "--manifest-path", "../compiler/Cargo.toml",
       "--example", "temporal", "--", dir], { cwd: new URL("../", import.meta.url) })
+    execFileSync("cargo", ["run", "--locked", "--quiet", "--manifest-path", "../compiler/Cargo.toml",
+      "--example", "bounded_temporal", "--", join(dir, "long")], { cwd: new URL("../", import.meta.url) })
     const file = name => [...readFileSync(join(dir, name))]
     return {
+      long: {
+        policy: readFileSync(join(dir, "long/policy.rpl"), "utf8"),
+        source: readFileSync(join(dir, "long/silent.ras"), "utf8"),
+        rotations: Array.from({ length: 6 }, (_, i) => file(`long/rotation-${i}.rproof`)),
+        wasm: file("long/silent.wasm"), run: file("long/run.rproof"), steps: file("long/steps.rproof"),
+      },
       policy: read("../../examples/lift/temporal/wallet.rpl").toString(),
       two: read("../../examples/transitions/at-least-2.ras").toString(),
       three: read("../../examples/transitions/at-least-3.ras").toString(),
@@ -224,7 +232,28 @@ for (const engine of [chromium, webkit]) {
       // Replace the final record with the standalone certificate for 3.
       // Its policy, program and Wasm are authentic, but the sequence is unsafe.
       const forged = new Uint8Array(p.rejected)
+      const refresh = [0n, 1n].map(x => ({
+        from: [[x,x]], branches: [0n,1n].map(y => ({by: [y - x], weight: 1})),
+      }))
+      const first = { kind: "release", program: p.long.source, wasm: new Uint8Array(p.long.wasm) }
+      const run = (ticks, bytes = p.long.run) => verifyTemporalPlan(p.long.policy, refresh,
+        [first, { kind: "advanceBy", ticks }], new Uint8Array(bytes))
+      await run(1000000000n)
+      await verifyTemporalPlan(p.long.policy, refresh, [first, ...Array(65).fill(advance)],
+        new Uint8Array(p.long.steps))
+      const rotation = [
+        { from: [[0n,4n]], branches: [{ by: [1n], weight: 3 }] },
+        { from: [[5n,5n]], branches: [{ by: [-5n], weight: 3 }] },
+      ]
+      const rotated = []
+      for (const [offset, bytes] of p.long.rotations.entries()) {
+        const tick = { kind: "advanceBy", ticks: 6_000_000_000n + BigInt(offset) }
+        rotated.push(await verifyTemporalPlan(p.policy, rotation, [a,tick,a], new Uint8Array(bytes))
+          .then(() => true, () => false))
+      }
       const attempts = [
+        run(1000000001n), run(1000000000n + (1n << 64n)), run(-1n),
+        run(1000000000), run(1000000000n, p.long.run.slice(0, -1)),
         verifyTemporalPlan(p.policy, kernel, [a,advance,c], forged),
         verifyTemporalPlan(p.policy, kernel, [a,b,advance], proof),
         verifyTemporalPlan(p.policy, kernel, [a,advance,{ ...b, wasm: c.wasm }], proof),
@@ -235,10 +264,12 @@ for (const engine of [chromium, webkit]) {
         verifyTemporalPlan(p.policy, [{...kernel[0], branches: [{ by:[0n], weight: 1.5 }]}], steps, proof),
         verifyTemporalPlan(p.policy, kernel, steps, new Uint8Array(p.followup)),
       ]
-      return { analysis: valid === undefined, denied: await Promise.all(attempts.map(
+      return { analysis: valid === undefined, rotated, denied: await Promise.all(attempts.map(
         attempt => attempt.then(() => false, () => true))) }
     }, plan)
-    assert.deepEqual(temporal, { analysis: true, denied: Array(9).fill(true) })
+    assert.deepEqual(temporal, {
+      analysis: true, rotated: [true,false,true,true,true,false], denied: Array(14).fill(true),
+    })
     const lift = await left.evaluate(async ({balanceRules, balanceStep, tailRules, tailStep, pair, analysis}) => {
       const { verifiedModule, verifyLiftAnalysis, startCertifiedSession } = await import("/proof.js")
       const [bytes, tree] = pair.map(v => new Uint8Array(v))

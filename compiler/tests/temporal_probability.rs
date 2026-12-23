@@ -161,18 +161,19 @@ fn wide_translations_do_not_enumerate_machine_values() {
 }
 
 #[test]
-fn exponential_paths_merge_into_pair_marginals_and_limits_fail_closed() {
+fn independent_refresh_preserves_six_rows_across_a_billion_ticks() {
     // Each tick refreshes a fair bit. After 63 ticks there are 2^64 paths,
     // but each old epoch has only four (then, now) combinations.
     let p="input b: Bool; measure uniform; observer shop budget 1; allow shop b; max_lift shop 2 of b;";
     let kernel = [row(0, 0, &[(0, 1), (1, 1)]), row(1, 1, &[(-1, 1), (0, 1)])];
     let mut s = start(p, &kernel, SILENT).unwrap();
-    for _ in 0..63 {
+    for _ in 0..100 {
         s.advance(s.revision()).unwrap();
     }
-    assert_eq!(s.regions(), 63 * 4 + 2);
-    assert_eq!(s.advance(63), Err("temporal probability limit"));
-    assert_eq!((s.revision(), s.epoch()), (63, 63));
+    assert_eq!((s.obligations(), s.regions()), (2, 6));
+    s.advance_by(100, 999_999_900).unwrap();
+    assert_eq!((s.obligations(), s.regions()), (2, 6));
+    assert_eq!((s.revision(), s.epoch()), (1_000_000_000, 1_000_000_000));
     release(&mut s, p, "input b: Bool; reveal b to shop;").unwrap();
 }
 
@@ -291,6 +292,10 @@ fn exact_temporal_decisions_match_full_path_enumeration() {
                             let mut s =
                                 TemporalSession::start(&p, &kernel, TWO, &first.wasm, &first.proof)
                                     .unwrap();
+                            let mut batched =
+                                TemporalSession::start(&p, &kernel, TWO, &first.wasm, &first.proof)
+                                    .unwrap();
+                            batched.advance_by(0, days as u64).unwrap();
                             for _ in 0..days {
                                 s.advance(s.revision()).unwrap();
                             }
@@ -301,6 +306,11 @@ fn exact_temporal_decisions_match_full_path_enumeration() {
                                 refused += 1;
                                 Err(DENIED)
                             };
+                            assert_eq!(
+                                batched.admit(batched.revision(), step, &cert.wasm, &cert.proof),
+                                expected,
+                                "batch days={days} top_up={top_up} cut={cut} {p}"
+                            );
                             assert_eq!(
                                 s.admit(s.revision(), step, &cert.wasm, &cert.proof),
                                 expected,
@@ -358,7 +368,12 @@ fn portable_plan_pins_kernel_schedule_and_modules_and_checks_every_prefix() {
         assert!(verify(&bundle.proof[..i]).is_err());
     }
     assert!(certify_temporal(WALLET, &kernel, &[Advance]).is_err());
-    assert!(certify_temporal(WALLET, &kernel, &[Release(SILENT); 65]).is_err());
+    assert!(certify_temporal(
+        WALLET,
+        &kernel,
+        &[Release(SILENT); raspel_proof::MAX_RECORDS + 1]
+    )
+    .is_err());
     assert_eq!(
         certify_temporal(WALLET, &kernel, &[Release(TWO), Advance, Release(THREE)])
             .err()
@@ -373,6 +388,7 @@ fn portable_plan_pins_kernel_schedule_and_modules_and_checks_every_prefix() {
     for step in unsafe_plan {
         match step {
             Advance => mixed.push(0),
+            raspel_proof::TemporalStep::AdvanceBy(_) => unreachable!(),
             Release(source) => {
                 let c = certify_lift(WALLET, source).unwrap();
                 mixed.push(1);
@@ -402,4 +418,163 @@ fn wallet_exact_robust_boundaries_hold_on_both_days() {
         s.advance(0).unwrap();
         assert_eq!(release(&mut s, &p, step), expected);
     }
+}
+
+const BIT: &str = "input b: Bool; measure uniform; observer shop budget 1;
+    allow shop b; max_lift shop 2 of b;";
+const BIT_RELEASE: &str = "input b: Bool; reveal b to shop;";
+
+#[test]
+fn only_epoch_zero_can_block_this_release_a_billion_ticks_later() {
+    // (signal, secret) -> (signal OR secret, false). All subsequent secrets
+    // are constant, yet a false signal identifies the original secret.
+    let mut kernel = copy_rows(false);
+    for row in &mut kernel {
+        let a = row.from[0].0;
+        let b = row.from[1].0;
+        row.branches = vec![WeightedShift {
+            by: vec![(a | b) - a, -b],
+            weight: 1,
+        }];
+    }
+    let mut s = start(COPY, &kernel, SILENT).unwrap();
+    s.advance_by(0, 1_000_000_000).unwrap();
+    assert_eq!(s.obligations(), 2);
+    assert_eq!(release(&mut s, COPY, SIGNAL), Err(DENIED));
+    assert_eq!(s.revision(), 1_000_000_000);
+    release(&mut s, COPY, SILENT).unwrap();
+    assert_eq!(release(&mut s, COPY, SIGNAL), Err(DENIED));
+}
+
+#[test]
+fn periodic_history_and_checked_counters_survive_long_runs() {
+    let flip = [row(0, 0, &[(1, 7)]), row(1, 1, &[(-1, 7)])];
+    let mut s = start(BIT, &flip, BIT_RELEASE).unwrap();
+    assert!(s.advance_by(0, 0).is_err());
+    assert!(s.advance_by(1, 6).is_err());
+    s.advance_by(0, u64::MAX - 1).unwrap();
+    assert_eq!((s.obligations(), s.regions()), (2, 4));
+    assert!(s.advance_by(u64::MAX - 1, 2).is_err());
+    assert_eq!(s.epoch(), u64::MAX - 1);
+    s.advance(s.revision()).unwrap();
+    assert!(s.advance(u64::MAX).is_err());
+    assert!(release(&mut s, BIT, BIT_RELEASE).is_err());
+    assert_eq!((s.epoch(), s.revision()), (u64::MAX, u64::MAX));
+}
+
+#[test]
+fn long_run_cannot_cross_an_unsafe_prefix_or_reset_the_budget() {
+    let mut s = start(COPY, &copy_rows(true), SIGNAL).unwrap();
+    assert_eq!(s.advance_by(0, 1_000_000_000), Err(DENIED));
+    assert_eq!((s.epoch(), s.revision()), (0, 0));
+    let refresh = [row(0, 0, &[(0, 1), (1, 1)]), row(1, 1, &[(-1, 1), (0, 1)])];
+    let mut s = start(BIT, &refresh, BIT_RELEASE).unwrap();
+    s.advance_by(0, 1_000_000_000).unwrap();
+    assert_eq!(release(&mut s, BIT, BIT_RELEASE), Err("budget exceeded"));
+}
+
+#[test]
+fn distinct_correlations_are_kept_and_precision_exhaustion_is_atomic() {
+    // Uniform current marginal every time. The correlation with each old
+    // bit decays but stays distinct, even though every pair has full support.
+    let k = u32::MAX - 1;
+    let sticky = [row(0, 0, &[(0, k), (1, 1)]), row(1, 1, &[(-1, 1), (0, k)])];
+    let mut s = start(BIT, &sticky, SILENT).unwrap();
+    s.advance_by(0, 70).unwrap();
+    assert_eq!(s.obligations(), 71);
+    let state = (s.epoch(), s.revision(), s.regions());
+    assert_eq!(s.advance_by(70, 150), Err("temporal probability limit"));
+    assert_eq!(state, (s.epoch(), s.revision(), s.regions()));
+    s.advance(70).unwrap();
+    assert_eq!(s.obligations(), 72);
+}
+
+#[test]
+fn compact_wire_pins_exact_unsigned_count_and_preserves_legacy_plans() {
+    use raspel::api::{
+        certify_temporal,
+        TemporalStep::{Advance, AdvanceBy, Release},
+    };
+    use raspel_proof::verify_temporal;
+    let kernel = [row(0, 1, &[(0, 1)])];
+    let schedule = [Release(SILENT), AdvanceBy(u64::MAX)];
+    let bundle = certify_temporal(BIT, &kernel, &schedule).unwrap();
+    let verify = |proof: &[u8]| verify_temporal(BIT, &kernel, &schedule, &bundle.modules, proof);
+    assert_eq!(verify(&bundle.proof).unwrap().epoch(), u64::MAX);
+    let mut proof = bundle.proof;
+    assert_eq!(&proof[..5], b"RSPT\x02");
+    proof[4] = 1;
+    assert!(verify(&proof).is_err());
+    proof[4] = 2;
+    *proof.last_mut().unwrap() ^= 1;
+    assert!(verify(&proof).is_err());
+    proof.pop();
+    assert!(verify(&proof).is_err());
+    for count in [0, 1] {
+        assert!(certify_temporal(BIT, &kernel, &[Release(SILENT), AdvanceBy(count)]).is_err());
+    }
+    assert!(certify_temporal(
+        BIT,
+        &kernel,
+        &[Release(SILENT), AdvanceBy(u64::MAX), Advance]
+    )
+    .is_err());
+    for len in [64, 65, 257] {
+        let mut steps = vec![Advance; len];
+        steps[0] = Release(SILENT);
+        let b = certify_temporal(BIT, &kernel, &steps).unwrap();
+        assert_eq!(b.proof[4], if len == 64 { 1 } else { 2 });
+        assert_eq!(
+            verify_temporal(BIT, &kernel, &steps, &b.modules, &b.proof)
+                .unwrap()
+                .epoch(),
+            (len - 1) as u64
+        );
+    }
+}
+
+#[test]
+fn cycle_tail_changes_the_robust_release_decision() {
+    // Rotate six equally likely balances. Repeating the threshold after a
+    // multiple of six ticks is redundant. One extra tick splits off a singleton.
+    let rotate = [row(0, 4, &[(1, 3)]), row(5, 5, &[(-5, 3)])];
+    for offset in 0..6 {
+        let mut short = start(WALLET, &rotate, TWO).unwrap();
+        for _ in 0..(6 + offset) {
+            short.advance(short.revision()).unwrap();
+        }
+        let expected = release(&mut short, WALLET, TWO);
+        assert_eq!(
+            expected,
+            if matches!(offset, 1 | 5) {
+                Err(DENIED)
+            } else {
+                Ok(())
+            }
+        );
+        let mut long = start(WALLET, &rotate, TWO).unwrap();
+        long.advance_by(0, 6_000_000_000 + offset).unwrap();
+        assert_eq!(release(&mut long, WALLET, TWO), expected);
+    }
+}
+
+#[test]
+fn compact_records_share_the_plan_evaluation_budget() {
+    use raspel::api::{
+        certify_temporal,
+        TemporalStep::{AdvanceBy, Release},
+    };
+    // A period-two signal needs both ticks evaluated in every separate run.
+    let flip = [row(0, 0, &[(1, 1)]), row(1, 1, &[(-1, 1)])];
+    let mut steps = vec![AdvanceBy(2); 2049];
+    steps[0] = Release(BIT_RELEASE);
+    assert!(certify_temporal(BIT, &flip, &steps).is_ok());
+    steps.push(AdvanceBy(2));
+    assert_eq!(
+        certify_temporal(BIT, &flip, &steps)
+            .err()
+            .unwrap()
+            .to_string(),
+        "temporal probability limit"
+    );
 }

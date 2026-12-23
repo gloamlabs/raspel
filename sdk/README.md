@@ -148,7 +148,7 @@ For unbounded natural counts, the browser path is stateless. In Rust, use `Summa
 
 ## Check a temporal plan
 
-Use `verifyTemporalPlan` to preflight a complete [RSPT v1 schedule](../proof/TEMPORAL.md) locally. Pin the policy, kernel and sources in the trusted application. Supply integer offsets and inclusive bounds as `bigint` in policy input order. Branch weights are positive unsigned 32-bit numbers.
+Use `verifyTemporalPlan` to preflight a complete [RSPT schedule](../proof/TEMPORAL.md) locally. Pin the policy, kernel and sources in the trusted application. Supply integer offsets and inclusive bounds as `bigint` in policy input order. Branch weights are positive unsigned 32-bit numbers.
 
 ```ts
 import { verifyTemporalPlan } from "@raspel/browser/proof"
@@ -163,6 +163,8 @@ await verifyTemporalPlan(walletPolicy, [
 ], planProof)
 ```
 
+For two or more consecutive silent ticks use `{ kind: "advanceBy", ticks: 1_000_000_000n }` and the matching v2 proof. The count must be an unsigned 64-bit `bigint`. Up to 4,096 records fit the format. The checker skips only complete periods of a verified repeating state. Distinct histories may exhaust the work or storage limits and block admission.
+
 The promise resolves to `undefined` on success. It returns no executable and leaves IndexedDB unchanged. Keep execution and persistent admission in the trusted host. Errors, wrong worker responses and timeouts must block release. The browser transport caps the combined policy, kernel, expected sources, modules and proof at 1 MiB.
 
 To try the interactive example, run these commands from the repository root after installing SDK dependencies and the Rust Wasm target.
@@ -174,6 +176,8 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory "$out"
 ```
 
 Open [the wallet example](http://127.0.0.1:8765). Check 4, then 3. Each standalone certificate passes. Only the first schedule passes with the previous answer included.
+
+Open [Six billion updates later](http://127.0.0.1:8765/rotation.html) on the same server. Each button checks a separate RSPT v2 plan for a counter cycling through six values. The two releases are identical in every plan. Adding one tick to six billion makes a pair of negative answers identify the starting value.
 
 ## Compose certified modules
 
