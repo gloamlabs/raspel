@@ -28,7 +28,7 @@ async function load() {
   requireValid(response.ok)
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {})
   const core = instance.exports as unknown as Core
-  return (mode: 0 | 1 | 2 | 3 | 4 | 5 | 6, config: Policy, source: string, snapshot = ""): string | null => {
+  return (mode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7, config: Policy, source: string, snapshot = ""): string | null => {
     const rules = field(config.policy)
     const edge = field(config.transition)
     const program = field(source)
@@ -117,8 +117,10 @@ function question(variable: "original" | "other") {
 function run(check: Check, request: Request): Verdict | Promise<Verdict> {
   switch (request.op) {
     case "machine":
+    case "nested":
     case "affine": {
-      const proof = check(request.op === "machine" ? 4 : 3,
+      const mode = { machine: 4, nested: 7, affine: 3 } as const
+      const proof = check(mode[request.op],
         { policy: request.policy, transition: "" }, request.program)
       requireValid(proof === null || proof === request.op)
       return proof === request.op ? "verified" : "denied"

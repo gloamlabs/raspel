@@ -62,6 +62,10 @@ The compiler can thus classify a whole gap from its endpoints. It skips illegal 
 
 Independent inputs can be factored out if neither assumptions nor observed columns couple them to the protected integer. The compiler proves the whole domain nonempty before using that factorization. It falls back when the product of the cut count and per-row work exceeds two million. It never estimates the minimum from random samples.
 
+### Nested integer sums
+
+Under `--math-int`, a [nested sum proof](nested-sums.md) can check thresholds on a payment and the balance containing it without a solver. It projects every reachable transcript onto the protected sum and counts the union of possible integer amounts. A denial reports `support=N` for a violating transcript. This need not be the global minimum.
+
 ### General symbolic check
 
 For $k\ge2$ a violation exists exactly when one reachable cell can be covered by at most $k-1$ target labels. Choose some legal representative $x$ and make its own target value the first label. The solver searches for

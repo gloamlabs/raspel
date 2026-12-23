@@ -1,0 +1,9 @@
+input payment: Int;
+input rest: Int;
+assume payment >= 0 && rest >= 0 && payment + rest <= 1000000000;
+
+observer lender budget 2;
+allow lender payment >= 30000;
+allow lender payment + rest >= 33000;
+allow lender payment + rest >= 35000;
+retain lender 5000 values of payment;

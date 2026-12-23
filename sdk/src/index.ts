@@ -21,7 +21,7 @@ export interface Predicate {
 export type Request =
   | { op: "createMachine", config: MachineSession }
   | { op: "admitMachine", config: MachineSession, program: string }
-  | { op: "affine" | "machine", policy: string, program: string }
+  | { op: "affine" | "machine" | "nested", policy: string, program: string }
   | { op: "verify", config: Policy, program: string }
   | { op: "create" | "advance", config: Session }
   | { op: "admit", config: Session, program: string }
@@ -48,6 +48,12 @@ export class Raspel {
    * release in the program. This method never reads or updates saved sessions. */
   verifyAffine(policy: string, program: string): Promise<boolean> {
     return this.#run({ op: "affine", policy, program })
+  }
+
+  /** Complete trace over bounded nested sums. Mathematical integers only.
+   * This method never reads or updates saved sessions. */
+  verifyNested(policy: string, program: string): Promise<boolean> {
+    return this.#run({ op: "nested", policy, program })
   }
 
   /** Independent signed 64-bit proof of every intermediate and release. */

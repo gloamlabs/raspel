@@ -472,6 +472,12 @@ for (const engine of [chromium, webkit]) {
     const inputs = "input x: Int; input y: Int; input z: Int;"
     const rules = inputs + "observer team budget unlimited; allow team x+y+z; allow team x+y; retain team 2 values of z;"
     const total = inputs + "reveal x+y+z to team;"
+    const receiptPolicy = read("../../examples/receipts/lender.rpl").toString()
+    const receiptProgram = read("../../examples/receipts/both.ras").toString()
+    assert.equal(await call(left, "verifyNested", receiptPolicy, receiptProgram), no)
+    assert.equal(await call(left, "verifyNested", receiptPolicy, receiptProgram.replace("33000", "35000")), ok)
+    await assert.rejects(call(left, "verifyNested", rules, total))
+    await assert.rejects(call(left, "verifyNested", receiptPolicy, "malformed"))
     assert.equal(await call(left, "verifyAffine", rules, total), ok)
     assert.equal(await call(left, "verifyAffine", rules, total + "reveal x+y to team;"), no)
     await assert.rejects(call(left, "verifyAffine", rules + "assume x >= 0;", total))

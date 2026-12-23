@@ -1,4 +1,4 @@
-//! Single-worker ABI for bounded sessions, affine and machine proofs. The host writes four UTF-8
+//! Single-worker ABI for sessions and independent proofs. The host writes four UTF-8
 //! fields into Rust-owned memory. An empty result can never mean approval.
 fn main() {}
 
@@ -57,14 +57,17 @@ mod browser {
                 _ => Err("invalid machine operation".into()),
             };
         }
-        if mode == 3 {
+        if matches!(mode, 3 | 7) {
             if !edge.is_empty() || !input.is_empty() {
-                return Err("affine proofs require the full trace in one program".into());
+                return Err("independent proofs require the full trace in one program".into());
             }
             let checker = Checker::new(policy, Integers::Mathematical)?;
-            return Ok(
-                (checker.check_affine(source)? == Verdict::Verified).then(|| "affine".into())
-            );
+            let (verdict, tag) = if mode == 7 {
+                (checker.check_nested(source)?, "nested")
+            } else {
+                (checker.check_affine(source)?, "affine")
+            };
+            return Ok((verdict == Verdict::Verified).then(|| tag.into()));
         }
         let mut state = if input.is_empty() {
             let Some(state) = BoundedSession::new(policy, edge)? else {

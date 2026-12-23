@@ -102,6 +102,26 @@ The special predicate method treats a different question as an independent Boole
 - Policy, machine program and transition source text, session IDs, predicate IDs, subject IDs and proof summaries are readable by same-origin scripts. Keep secrets out of them. A digest can still be linkable or guessable.
 - The host controls the actual output. The SDK does not execute proposed programs, intercept unrelated browser traffic, check cryptographic proofs or enforce what a different application releases.
 
+## Check a receipt and a balance question
+
+`verifyNested` checks a complete sequence of comparisons on [nested sums](../docs/nested-sums.md) in the worker. Supply the full admitted history plus the proposed question. It uses mathematical integers and leaves saved sessions untouched.
+
+```ts
+const inputs = "input payment: Int; input rest: Int;"
+const rules = inputs + `
+  assume payment >= 0 && rest >= 0 && payment + rest <= 1000000000;
+  observer lender budget 2;
+  allow lender payment >= 30000;
+  allow lender payment + rest >= 33000;
+  retain lender 5000 values of payment;`
+const first = inputs + "reveal payment >= 30000 to lender;"
+const both = first + "reveal payment + rest >= 33000 to lender;"
+await sdk.verifyNested(rules, first) // true
+await sdk.verifyNested(rules, both)  // false
+```
+
+The rejected question could narrow the payment to 3,000 possible amounts. Unsupported policies or exhausted proof limits reject the promise. Only an explicit `true` passes the check.
+
 ## Check a complete payroll trace
 
 `verifyAffine` checks an independent [affine proof](../docs/private-arithmetic.md) over unrestricted mathematical integers in the same WebAssembly worker. Include the full history in the proposed program. This method never reads or updates IndexedDB.

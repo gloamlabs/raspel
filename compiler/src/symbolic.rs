@@ -6,6 +6,7 @@ mod history_tests;
 pub(crate) mod local;
 mod machine;
 mod minimum;
+pub(crate) mod nested;
 mod order;
 mod support;
 mod temporal;
@@ -873,6 +874,9 @@ pub(crate) fn verify_using(
         if let Some(decision) = thresholds::verify(program, policy, output)? {
             return Ok(decision);
         }
+        if let Some(decision) = nested::verify(program, policy, output)? {
+            return Ok(decision);
+        }
     }
     let problem = Problem {
         program,
@@ -1008,6 +1012,9 @@ pub fn refines_history(
             return Ok(split);
         }
         if let Some(split) = thresholds::refines(program, policy, prior, verbose)? {
+            return Ok(split);
+        }
+        if let Some(split) = nested::refines(program, policy, prior, verbose)? {
             return Ok(split);
         }
     }

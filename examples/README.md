@@ -11,6 +11,7 @@ Start with the [use-case guide](../docs/use-cases.md) for build commands, sample
 | [Public predicates](../docs/chain-targets.md) | Compile a price check to Solana sBPF and EVM bytecode. See why a private input fails admission. |
 | [Solana wallet](solana/README.md) | Read synthetic getBalance replies, keep a private reserve and check a follow-up price across a top-up. |
 | [Zcash wallet](zcash/README.md) | Run four off-chain requests against a synthetic allocation. No keys or network required. |
+| [Receipt and balance](../docs/nested-sums.md) | Check how two individually safe questions narrow a payment to 3,000 values. |
 | [Changing balances](../docs/bounded-memory.md) | Advance a [two-day wallet](transitions) and see a release blocked because of yesterday's answer. |
 | [Linked apps](session) | Compare age thresholds under a shared [policy](symbolic/eligibility.rpl). |
 | [Checkout](capabilities) | Give a program authority to check coverage and see why it cannot reveal loyalty. |
