@@ -146,6 +146,35 @@ For the fee example `evaluate(5100n)` returns `[1n, 1n, 1n]` for validity, prese
 
 For unbounded natural counts, the browser path is stateless. In Rust, use `Summary::verify_analysis` for composition. In a browser, `verifyLiftAnalysis(trustedPolicy, expectedSource, proof)` from `@raspel/browser/proof` checks an RSPA v1 certificate. Await the promise. Success returns no executable or permission to run one. Any error means the bound is unverified. Try both paths in the [local browser demo](../proof/PROBABILITY.md#run-the-browser-demo).
 
+## Check a temporal plan
+
+Use `verifyTemporalPlan` to preflight a complete [RSPT v1 schedule](../proof/TEMPORAL.md) locally. Pin the policy, kernel and sources in the trusted application. Supply integer offsets and inclusive bounds as `bigint` in policy input order. Branch weights are positive unsigned 32-bit numbers.
+
+```ts
+import { verifyTemporalPlan } from "@raspel/browser/proof"
+
+await verifyTemporalPlan(walletPolicy, [
+  { from: [[0n, 4n]], branches: [{ by: [0n], weight: 1 }, { by: [1n], weight: 1 }] },
+  { from: [[5n, 5n]], branches: [{ by: [0n], weight: 2 }] },
+], [
+  { kind: "release", program: sourceTwo, wasm: moduleTwo },
+  { kind: "advance" },
+  { kind: "release", program: sourceFour, wasm: moduleFour },
+], planProof)
+```
+
+The promise resolves to `undefined` on success. It returns no executable and leaves IndexedDB unchanged. Keep execution and persistent admission in the trusted host. Errors, wrong worker responses and timeouts must block release. The browser transport caps the combined policy, kernel, expected sources, modules and proof at 1 MiB.
+
+To try the interactive example, run these commands from the repository root after installing SDK dependencies and the Rust Wasm target.
+
+```sh
+out=$(mktemp -d)/temporal
+./examples/lift/temporal/build.sh "$out"
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "$out"
+```
+
+Open [the wallet example](http://127.0.0.1:8765). Check 4, then 3. Each standalone certificate passes. Only the first schedule passes with the previous answer included.
+
 ## Compose certified modules
 
 Use a stable, host-controlled ID and a pinned policy for one fixed set of inputs. The policy and expected source come from the trusted application. The two binaries may come from an untrusted producer.

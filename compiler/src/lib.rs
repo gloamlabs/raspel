@@ -3,6 +3,7 @@
 pub mod api;
 mod capability;
 mod certificate;
+mod certificate_temporal;
 mod eval;
 mod native;
 mod policy;

@@ -1,0 +1,181 @@
+# Proof-carrying temporal probability
+
+A shop asked yesterday if the wallet held at least 2. Overnight the balance
+may have changed. Both the old answer and the update model affect what
+the shop can learn today. A bound on today's answer alone misses that
+connection.
+
+RSPT v1 carries a fixed schedule of independently checked [machine
+certificates](PROBABILITY.md) and silent updates. The Rust verifier checks
+**every prefix against every epoch in that prefix**. It receives no actual
+balances. The host supplies the expected policy, programs, update model
+and order independently of the bundle.
+
+## Two days, one wallet
+
+Run the [producer](../compiler/examples/temporal.rs) and the
+[standalone recipient](examples/temporal.rs) from the repository root.
+
+```sh
+./examples/lift/temporal/demo.sh
+```
+
+The [policy](../examples/lift/temporal/wallet.rpl) starts uniformly on
+balances 0 through 5. Each balance below 5 stays put or increases by 1,
+each with probability 1/2. At 5 it stays put. Multiplying probabilities
+by 12 gives these integer weights.
+
+| Yesterday ↓ / today → | 0 | 1 | 2 | 3 | 4 | 5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1 | 1 | | | | |
+| 1 | | 1 | 1 | | | |
+| 2 | | | 1 | 1 | | |
+| 3 | | | | 1 | 1 | |
+| 4 | | | | | 1 | 1 |
+| 5 | | | | | | 2 |
+
+The policy permits a probability increase of at most $16/3$ for any
+exact balance. Up to one quarter of the path prior may be replaced by
+an arbitrary distribution over legal paths.
+
+* **Ask about 4 today.** Yes at 2 followed by no at 4 permits $2→2$,
+  $2→3$ and $3→3$. This is the smallest answer class, with nominal
+  probability $3/12$. Its probability stays at least $3/16$ under
+  contamination. Lift is bounded by the reciprocal, $16/3$. Equality
+  is attainable for yesterday's balance 2 by moving the extra mass
+  outside this class. The inclusive bound passes.
+* **Ask about 3 today.** Yes at 2 followed by no at 3 forces $2→2$.
+  The posterior for balance 2 is one on both days. Each day's nominal
+  marginal for 2 is $1/6$ and can fall to $1/8$. The worst lift is 8.
+  The other answer classes have nominal mass at least $1/3$ and lift
+  at most 4. The verifier blocks this plan regardless of the actual path.
+
+The native example first verifies the safe plan. It then checks a third
+question about 3 against the retained history and refuses it. The browser
+lets you compare the two alternatives from the same starting point.
+
+## From prior to paths
+
+Let $D$ be the legal input domain. The policy's positive integer density
+$w$ applies at epoch zero. Uniform input gives $w(x)=1$. A public Markov
+kernel $K$ specifies the conditional law of the next input. The nominal
+law on a path of length $t+1$ is
+
+$$
+P_t(x_{0:t}) = \\frac{w(x_0)}{\\sum_{z \\in D} w(z)}
+                 \\prod_{j=0}^{t-1} K(x_j,x_{j+1}).
+$$
+
+Each kernel row sums to one. Marginalizing the last state therefore
+recovers the previous path law. Counting legal extensions uniformly
+would bias earlier states toward those with more successors. Reapplying
+$w$ after every update would also change the model.
+
+Fix an observer or coalition, its initial knowledge $B$, cumulative
+transcript $H_t$ and a protected target $f$. At **each** $i \\le t$ check
+
+$$
+\\frac{Q(f(X_i)=v \\mid B,H_t)}{Q(f(X_i)=v \\mid B)} \\le L
+$$
+
+for all inhabited values and observations. The comparison uses the
+marginal for time $i$, conditioned on baseline knowledge, before any
+answers. Each robust rule quantifies over $Q=(1-\\varepsilon)P_t+
+\\varepsilon R$ for any distribution $R$ supported on the legal paths.
+This is one global allowance on the whole path. Independent per-update
+uncertainty or arbitrary drift outside that model requires different bounds.
+
+A silent update introduces a new target. If an old public signal becomes
+today's secret, the update itself can fail. Conversely, today's signal
+may reveal yesterday's secret even when today's secret is a fresh,
+independent value. Both directions have regression tests.
+
+## Sufficient statistics
+
+For each epoch $i$ retain the joint weights of the protected state $X_i$,
+current state $X_t$ and transcript labels $h$. Initial knowledge stays
+constant along legal edges. For a transition with integer branch weights
+$q(x,y)$ summing to $d$, the unnormalized update is
+
+$$
+M_{i,t+1}(u,y,h) = \\sum_x M_{i,t}(u,x,h) q(x,y).
+$$
+
+Create the new current table by marginalizing over the old coordinate
+and pairing $y$ with itself. For a release $g$, replace each scope's
+label $h$ with the pair $(h,g(x))$, including presence and masked payload.
+The two operations preserve the joint marginals by induction. Future
+updates depend only on the current state, and each policy question uses
+one epoch at a time. These are precisely the assumptions allowing paths
+with identical remaining facts to be summed.
+
+The [Rust implementation](src/compose/temporal.rs) stores weighted pairs
+of translated boxes. An intersection with a current box cuts the
+historical box at the same offsets. Counting each box independently as a
+secret would lose overlapping projections. The verifier integrates the
+per-point weights over the historical axes and reuses the
+[exact robust calculation](PROBABILITY.md#what-the-recipient-proves).
+It checks mass conservation, lifetime budgets, support and all lift rules
+before changing the revision. Rejection leaves the old tables intact.
+
+With a fair bit independently refreshed on every tick and a constant
+transcript, 64 epochs represent $2^{64}$ paths. Each of 63 past tables
+contains four bit pairs, and the current table contains two, for 254
+weighted rows. This is a specific example. Storage can grow with epochs,
+partitions and transcript classes.
+
+## Contract and wire format
+
+* Pin disjoint inclusive source boxes covering the legal domain exactly.
+  Use policy input order, with Booleans represented by 0 and 1. Each
+  branch adds a signed 64-bit offset per input. All branch weights are
+  positive and all rows share one positive 32-bit sum. Duplicate images
+  add mass. The [kernel checker](src/compose/temporal/kernel.rs) rejects
+  overflow, holes, overlaps, illegal destinations and changes to any
+  declared baseline fact.
+* The producer calls `raspel::api::certify_temporal`. The recipient calls
+  `raspel_proof::verify_temporal` with its own expected inputs, the exact
+  Wasm modules in release order and the proof. Every standalone RSPP v2
+  proof must also pass under the initial policy. This can conservatively
+  reject a release that would pass only under a later distribution.
+* The [wire format](src/plan.rs) starts with ASCII `RSPT` and byte 1.
+  Integers are little-endian. A u32 row count precedes each row's u8 axis
+  count, i64 endpoint pairs, u32 branch count and branches of u32 weight
+  followed by one i64 offset per axis. A u8 step count follows. Byte 0
+  advances time. Byte 1 carries a u32 length and an RSPP v2 proof binding
+  the policy, program and exact module. The verifier rejects trailing
+  data, missing modules and a schedule that starts with an update.
+* The returned Rust session represents the proposed final prefix.
+  Alternatively use `TemporalSession::start`, then `advance` or `admit`
+  with the expected revision. Both operations check the revision before
+  mutating the in-memory session. `permits_update` can check a concrete
+  old/new pair locally. It establishes membership only. The caller must
+  implement the declared sampling process and keep outcomes private.
+* The [browser API](../sdk/README.md#check-a-temporal-plan) is a stateless
+  preflight. The worker never executes the plan or returns a module.
+  Rechecking a bundle starts at epoch zero. An external verifier must
+  have the entire expected prefix. Live Rust admission reuses its tables.
+
+## Limits
+
+The model covers a fixed, public, nonadaptive schedule and a single
+time-homogeneous kernel over machine inputs. Independent claims about
+each epoch do not bound a function across epochs such as a balance delta.
+Unbounded-count certificates, externally observed branches, hidden
+history-dependent transitions and timing channels are outside this profile.
+A real event that has already happened cannot be undone by a refusal.
+Check modeled updates before committing them and block further disclosure
+if the actual state leaves the model.
+
+A plan has at most 64 steps and a 1 MiB proof. An incremental session
+has at most 64 epochs. Kernel limits include 1,024 rows and 4,096 branches.
+Operations also cap intersections, weighted table size and projection work.
+Failure to finish blocks admission. A verified plan is no evidence of actual
+execution, freshness or honest sampling. The host must enforce module
+identity, epoch binding, transcript routing and durable, rollback-resistant
+ordering. This in-memory implementation has no automatic recovery or
+witness integration.
+
+[Tests](../compiler/tests/temporal_probability.rs) compare symbolic
+admission with weighted enumeration of small complete path spaces and
+exercise tampered plans, pooling, silence, signed arithmetic and limits.

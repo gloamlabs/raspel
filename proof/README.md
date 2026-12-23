@@ -6,6 +6,8 @@ For [symbolic probability](PROBABILITY.md), use RSPP v2 for measured machine pro
 
 For multiple deterministic executions, [compose verified summaries](COMPOSITION.md) to check the cumulative disclosure without reopening old programs.
 
+For changing machine inputs, see [proof-carrying temporal probability](TEMPORAL.md). RSPT v1 checks a schedule of releases and silent weighted updates against every protected epoch.
+
 ## Verify a fee quote
 
 Run these commands from the repository root. The producer can run on a separate machine.

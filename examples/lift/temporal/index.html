@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src 'self'; connect-src 'self'">
+<title>Raspel · Two days, one wallet</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f4ef;color:#15171a;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1040px;margin:auto;padding:5vh 5vw}
+header,footer,.tabs{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{font-weight:700;font-size:21px}
+header span{font-size:13px;font-weight:450;margin-left:auto;color:#555}
+mark{width:33px;height:22px;background:linear-gradient(#15171a 25%,transparent 25% 38%,#15171a 38% 63%,transparent 63% 75%,#e94b2a 75%)}
+h1{font-size:clamp(34px,5vw,58px);letter-spacing:-.05em;line-height:1.08;margin:6vh 0 14px}
+p{max-width:68ch;color:#474844;margin:0 0 22px}
+section{display:grid;grid-template-columns:1fr 1fr;gap:6%;align-items:center;padding:24px 0 32px}
+h2{font-size:23px;letter-spacing:-.03em;margin:0 0 12px}
+.tabs{border-bottom:1px solid #ccc;gap:25px}
+button{font:inherit;cursor:pointer;border:0}
+.tabs button{background:none;padding:10px 0;border-bottom:3px solid transparent;color:#60615f}
+.tabs button[aria-pressed=true]{color:#15171a;border-color:#e94b2a}
+#check{color:white;background:#15171a;border-radius:6px;padding:10px 19px}
+button:disabled{opacity:.55;cursor:wait}
+figure{margin:0}
+table{width:100%;border-spacing:4px;font-size:14px;table-layout:fixed}
+td,th{text-align:center;height:34px;font-weight:500}
+th{color:#64645f}
+td{background:#eae8e2;color:#555}
+td[data-mass="0"]{color:#b7b5af;background:none}
+td.match{background:#202225;color:#fff}
+td.only{background:#d84326;color:#fff}
+figcaption,small,footer{font-size:13px;color:#545550}
+figcaption{margin:9px 0 0}
+dl{display:flex;gap:36px}
+dt{font-size:14px;color:#595954}
+dd{margin:2px 0 6px;font-size:26px;font-weight:600;letter-spacing:-.04em}
+output{display:block;margin-top:12px;min-height:50px;font-weight:550}
+output[data-state=pass]{color:#176241}
+output[data-state=reject]{color:#ac381d}
+footer{border-top:1px solid #ccc;padding-top:12px}
+@media(max-width:670px){section{grid-template-columns:1fr;gap:24px}main{padding-top:25px}h1{margin-top:30px}.tabs{gap:18px}td,th{height:27px}}
+</style>
+<main>
+<header><mark aria-hidden="true"></mark> Raspel <span>Temporal probability</span></header>
+<h1>Two days, one wallet</h1>
+<p>A shop asked yesterday if the wallet held at least 2. Overnight, the balance either stayed put or grew by 1, with equal odds and a cap of 5. What can the shop learn today?</p>
+<div class="tabs"><button id="four" aria-pressed="true">Ask about 4</button><button id="three" aria-pressed="false">Ask about 3</button></div>
+<section>
+<figure>
+<table aria-label="Rows show yesterday’s balance and columns show today’s">
+<thead><tr><th>↓ / →</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead>
+<tbody id="paths"></tbody>
+</table>
+<figcaption>Yesterday ↓ &nbsp; Today → &nbsp; Each unit represents 1/12 of the initial path probability. Highlighted paths fit both answers.</figcaption>
+</figure>
+<article>
+<h2 id="title"></h2>
+<p id="interpretation"></p>
+<dl><div><dt>Worst lift</dt><dd id="lift"></dd></div><div><dt>Policy limit</dt><dd>5⅓×</dd></div></dl>
+<button id="check" disabled>Verify locally</button>
+<output id="result" aria-live="polite">Loading the proof…</output>
+</article>
+</section>
+<footer>Gloam Labs · Synthetic wallet · Uniform starting balances · 25% uncertainty over legal paths</footer>
+</main>
+<script type="module">
+import {verifiedModule,verifyTemporalPlan} from "./proof.js"
+const el = id=>document.getElementById(id)
+const kernel = [
+  {from:[[0n,4n]], branches:[{by:[0n],weight:1},{by:[1n],weight:1}]},
+  {from:[[5n,5n]], branches:[{by:[0n],weight:2}]}
+]
+async function read(name) {
+  const response=await fetch(name)
+  if (!response.ok) throw Error()
+  return new Uint8Array(await response.arrayBuffer())
+}
+const text=async name=>new TextDecoder().decode(await read(name))
+async function release(k,name){
+  return {kind:"release",program:await text("at-least-"+k+".ras"),wasm:await read(name+".wasm")}
+}
+const out=el("result")
+try {
+  const policy=await text("wallet.rpl")
+  const first=await release(2,"two")
+  const samples={}
+  for(const [k,name,plan] of [[4,"four","wallet"],[3,"three","rejected"]]){
+    samples[k]={step:await release(k,name),proof:await read(plan+".rproof"),single:await read(name+".rproof")}
+  }
+  const buttons=[...document.querySelectorAll("button")]
+  function select(k) {
+    const safe=k===4
+    el("four").setAttribute("aria-pressed",String(safe))
+    el("three").setAttribute("aria-pressed",String(!safe))
+    el("title").textContent="Yes at 2, then no at "+k
+    el("interpretation").textContent=safe
+      ?"Three paths fit. Both days still have two possible balances, 2 and 3."
+      :"Only 2 → 2 fits. The shop would learn the exact balance on both days."
+    el("lift").textContent=safe?"5⅓×":"8×"
+    const grid=el("paths")
+    grid.replaceChildren()
+    for(let old=0;old<6;old++){
+      const row=grid.insertRow()
+      const header=document.createElement("th")
+      header.textContent=old
+      row.append(header)
+      for(let now=0;now<6;now++){
+        const cell=row.insertCell()
+        const mass=Number(old===now)+Number(Math.min(old+1,5)===now)
+        cell.dataset.mass=mass
+        cell.textContent=mass||"·"
+        if(mass && old>=2 && now<k) cell.className=safe?"match":"only"
+      }
+    }
+    const {step,proof,single}=samples[k]
+    out.textContent="Check this question alone, then with yesterday’s answer."
+    out.dataset.state="ready"
+    el("check").disabled=false
+    el("check").onclick=async()=>{
+      buttons.forEach(b=>b.disabled=true)
+      out.dataset.state="checking"
+      out.textContent="Checking locally…"
+      let alone=false
+      try {
+        await verifiedModule(policy,step.program,step.wasm,single)
+        alone=true
+        await verifyTemporalPlan(policy,kernel,[first,{kind:"advance"},step],proof)
+        out.dataset.state="pass"
+        out.textContent="Verified alone and with history. The combined plan meets the limit."
+      } catch {
+        out.dataset.state="reject"
+        out.textContent=alone?"Verified alone. The combined plan was blocked.":"Could not verify the standalone proof."
+      } finally {buttons.forEach(b=>b.disabled=false)}
+    }
+  }
+  el("three").onclick=()=>select(3)
+  el("four").onclick=()=>select(4)
+  select(4)
+} catch {out.textContent="Unable to load the local examples."}
+</script>
+</html>

@@ -3,6 +3,7 @@
 //! scope and one operand. Never compare numeric labels across operands.
 mod measured;
 mod snapshot;
+mod temporal;
 use super::{
     cover::{self, Groups, Span},
     Graph, Op, Result, Ty,
@@ -11,6 +12,7 @@ use crate::probability::{Rules, Tail};
 use measured::Model;
 pub use snapshot::MAX_SNAPSHOT;
 use std::collections::BTreeMap;
+pub use temporal::{TemporalSession, TransitionRow, WeightedShift};
 
 const LIMIT: &str = "composition limit";
 const MAX_CELLS: usize = 4096;
@@ -23,7 +25,7 @@ struct Rule {
     targets: Vec<(usize, Option<u32>)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Cell {
     axes: Vec<Span>,
     labels: Vec<u32>,
@@ -75,12 +77,12 @@ impl Builder {
     ) -> Result<()> {
         let current = match builder {
             Some(b) => b,
-            None => builder.insert(Self::new(policy, g, rules)?),
+            None => builder.insert(Self::new(policy, g, rules, false)?),
         };
         current.leaf(g, row, tail)
     }
 
-    fn new(policy: &str, g: &Graph, probability: Option<&Rules>) -> Result<Self> {
+    fn new(policy: &str, g: &Graph, probability: Option<&Rules>, temporal: bool) -> Result<Self> {
         let mut summary = Summary {
             policy: policy.into(),
             inputs: g.inputs,
@@ -101,7 +103,13 @@ impl Builder {
                 .map(|i| if g.code[i].0 == Ty::Int { 64 } else { 1 })
                 .sum();
             let measured = probability.is_some_and(|r| r.limits.iter().any(|l| l.scope == scope));
-            if !measured && s.targets.is_empty() && s.bits.is_none_or(|b| b == 0 || b >= free) {
+            // Changing inputs can split even a scope whose budget suffices
+            // for every possible value in a single epoch.
+            if !temporal
+                && !measured
+                && s.targets.is_empty()
+                && s.bits.is_none_or(|b| b == 0 || b >= free)
+            {
                 continue;
             }
             summary.rules.push(Rule {
@@ -301,18 +309,18 @@ impl Summary {
             cells,
         };
         result.compact();
-        result.check_classes()?;
+        result.check_classes(&result.cells)?;
         if let Some(model) = &result.model {
             model.check(&result.cells)?;
         }
         Ok(result)
     }
 
-    fn check_classes(&self) -> Result<()> {
+    fn check_classes(&self, cells: &[Cell]) -> Result<()> {
         let mut offset = 0;
         for (i, rule) in self.rules.iter().enumerate() {
             let mut groups = Groups::new();
-            for cell in &self.cells {
+            for cell in cells {
                 let group = groups.entry(vec![cell.facts[offset]]).or_default();
                 let mut pos = offset;
                 let targets = rule.targets.iter().map(|&(r, _)| {

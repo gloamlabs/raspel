@@ -6,6 +6,8 @@ The Rust runtime can check that inference before it sends the second answer. It 
 
 [Bounded-memory checking](bounded-memory.md) runs this wallet and supported wide-integer examples without a solver. Use `./examples/transitions/demo.sh` after building the compiler. The following walkthrough uses the default symbolic backend.
 
+For exact probability bounds under a weighted transition model, see [proof-carrying temporal probability](../proof/TEMPORAL.md). The Rust API checks a pinned Markov kernel separately from the relation-based runtime below.
+
 ## Try the two-day wallet
 
 Use synthetic inputs on a trusted Unix host with [Rust and Z3](alpha.md). The [policy](../examples/transitions/wallet.rpl) requires at least two possible balances for **each day** after every answer.

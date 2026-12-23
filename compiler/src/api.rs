@@ -17,9 +17,11 @@
 //! # }
 //! ```
 pub use crate::certificate::{certify, certify_analysis, certify_lift, Certificate};
+pub use crate::certificate_temporal::{certify_temporal, TemporalCertificate};
 pub use crate::symbolic::local::lift::SymbolicLiftSession;
 pub use crate::weighted::WeightedSession;
 use crate::{parser_mode, policy, symbolic, Program, Result};
+pub use raspel_proof::{TemporalStep, TransitionRow, WeightedShift};
 use std::cell::RefCell;
 
 /// Trusted, synchronous SMT-LIB adapter. Each call receives a complete script

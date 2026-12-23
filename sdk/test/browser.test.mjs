@@ -36,6 +36,9 @@ const assets = new Map([
   ["/stale-worker.js", ["text/javascript", `
     self.onmessage = async ({ data }) => self.postMessage(await WebAssembly.compile(data.bytes))
   `]],
+  ["/wrong-profile.js", ["text/javascript", `
+    self.onmessage = () => self.postMessage({ verified: "analysis" })
+  `]],
   ["/abort.js", ["text/javascript", `
     const put = IDBObjectStore.prototype.put
     let writes = 0
@@ -155,6 +158,25 @@ const probability = {
   analysis: certifiedExample(tailStep, "--analysis", tailRules),
 }
 
+function temporalExample() {
+  const tmp = mkdtempSync(join(tmpdir(), "raspel-temporal-"))
+  try {
+    const dir = join(tmp, "bundle")
+    execFileSync("cargo", ["run", "--locked", "--quiet", "--manifest-path", "../compiler/Cargo.toml",
+      "--example", "temporal", "--", dir], { cwd: new URL("../", import.meta.url) })
+    const file = name => [...readFileSync(join(dir, name))]
+    return {
+      policy: read("../../examples/lift/temporal/wallet.rpl").toString(),
+      two: read("../../examples/transitions/at-least-2.ras").toString(),
+      three: read("../../examples/transitions/at-least-3.ras").toString(),
+      four: read("../../examples/lift/temporal/at-least-4.ras").toString(),
+      a: file("two.wasm"), b: file("four.wasm"), c: file("three.wasm"),
+      proof: file("wallet.rproof"), followup: file("three.rproof"), rejected: file("rejected.rproof"),
+    }
+  } finally { rmSync(tmp, { recursive: true, force: true }) }
+}
+const plan = temporalExample()
+
 for (const engine of [chromium, webkit]) {
   test(engine.name() + " local admission and recovery", async t => {
     const server = createServer((req, res) => {
@@ -185,6 +207,38 @@ for (const engine of [chromium, webkit]) {
     }, { method, args })
     const ok = true, no = false
     const fees = { id: "fees", policy: read("../../examples/fees/fees.rpl").toString() }
+    const temporal = await left.evaluate(async p => {
+      const { verifyTemporalPlan, verifiedModule } = await import("/proof.js")
+      const kernel = [
+        { from: [[0n,4n]], branches: [{ by: [0n], weight: 1 }, { by: [1n], weight: 1 }] },
+        { from: [[5n,5n]], branches: [{ by: [0n], weight: 2 }] },
+      ]
+      const a = { kind: "release", program: p.two, wasm: new Uint8Array(p.a) }
+      const b = { kind: "release", program: p.four, wasm: new Uint8Array(p.b) }
+      const c = { kind: "release", program: p.three, wasm: new Uint8Array(p.c) }
+      const advance = { kind: "advance" }
+      const steps = [a, advance, b]
+      const proof = new Uint8Array(p.proof)
+      const valid = await verifyTemporalPlan(p.policy, kernel, steps, proof)
+      await verifiedModule(p.policy, c.program, c.wasm, new Uint8Array(p.followup))
+      // Replace the final record with the standalone certificate for 3.
+      // Its policy, program and Wasm are authentic, but the sequence is unsafe.
+      const forged = new Uint8Array(p.rejected)
+      const attempts = [
+        verifyTemporalPlan(p.policy, kernel, [a,advance,c], forged),
+        verifyTemporalPlan(p.policy, kernel, [a,b,advance], proof),
+        verifyTemporalPlan(p.policy, kernel, [a,advance,{ ...b, wasm: c.wasm }], proof),
+        verifyTemporalPlan(p.policy, kernel, steps, proof.slice(0, -1)),
+        verifyTemporalPlan(p.policy, kernel, steps, proof, "/wrong-profile.js"),
+        verifyTemporalPlan(p.policy, kernel.slice(1), steps, proof),
+        verifyTemporalPlan(p.policy, [{...kernel[0], from: [[0n,4n + (1n<<64n)]]},kernel[1]], steps, proof),
+        verifyTemporalPlan(p.policy, [{...kernel[0], branches: [{ by:[0n], weight: 1.5 }]}], steps, proof),
+        verifyTemporalPlan(p.policy, kernel, steps, new Uint8Array(p.followup)),
+      ]
+      return { analysis: valid === undefined, denied: await Promise.all(attempts.map(
+        attempt => attempt.then(() => false, () => true))) }
+    }, plan)
+    assert.deepEqual(temporal, { analysis: true, denied: Array(9).fill(true) })
     const lift = await left.evaluate(async ({balanceRules, balanceStep, tailRules, tailStep, pair, analysis}) => {
       const { verifiedModule, verifyLiftAnalysis, startCertifiedSession } = await import("/proof.js")
       const [bytes, tree] = pair.map(v => new Uint8Array(v))

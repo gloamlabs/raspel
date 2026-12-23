@@ -76,7 +76,29 @@ impl Model {
         })
     }
 
+    pub(super) fn density(&self, cell: &Cell) -> Result<Nat> {
+        let weight = self.density.map_or(1, |i| cell.facts[i]);
+        if weight <= 0 {
+            return Err("invalid density");
+        }
+        Ok(Nat::from(weight as u64))
+    }
+
     pub(super) fn check(&self, cells: &[Cell]) -> Result<()> {
+        self.check_weighted(cells, None, &mut 1_000_000)
+    }
+
+    // Temporal weights are transported mass per point at the protected
+    // epoch. Never reapply the initial density after a transition.
+    pub(super) fn check_weighted(
+        &self,
+        cells: &[Cell],
+        weights: Option<&[Nat]>,
+        work: &mut usize,
+    ) -> Result<()> {
+        if weights.is_some_and(|w| self.analysis || w.len() != cells.len()) {
+            return Err("invalid temporal measure");
+        }
         if cells.is_empty() {
             return Err("empty common refinement");
         }
@@ -98,12 +120,11 @@ impl Model {
         }
         let mut total = Nat::ZERO;
         let mut space = 131_072usize;
-        for cell in cells {
-            let weight = self.density.map_or(1, |i| cell.facts[i]);
-            if weight <= 0 {
-                return Err("invalid density");
-            }
-            let mut mass = Nat::from(weight as u64);
+        for (index, cell) in cells.iter().enumerate() {
+            let mut mass = match weights {
+                Some(w) => w[index].clone(),
+                None => self.density(cell)?,
+            };
             let mut axes = cell.axes.clone();
             for (i, span) in axes.iter_mut().enumerate() {
                 mass *= if let Some(t) = axis(i) {
@@ -129,7 +150,7 @@ impl Model {
                 )?;
             }
         }
-        rules.finish(&total, tail.as_ref(), is_count)
+        rules.finish(&total, tail.as_ref(), is_count, work)
     }
 }
 

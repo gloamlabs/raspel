@@ -6,6 +6,7 @@ type Checker = {
   candidate: (policy: number, source: number, wasm: number) => number
   compose: (name: number, mode: number) => number
   result: () => number
+  temporal: (policy: number, request: number) => number
   analysis: (policy: number, source: number) => number
   accept: (policy: number, source: number, wasm: number) => number
 }
@@ -90,7 +91,10 @@ self.onmessage = async ({ data }) => {
       offset += field.length
     }
     const action = data.action ?? "verify"
-    if (action === "analysis") {
+    if (action === "temporal") {
+      if (source.length !== 0 || checker.temporal(rules.length, module.length) !== 1) throw new Error()
+      self.postMessage({ verified: "temporal" })
+    } else if (action === "analysis") {
       if (module.length !== 0 || checker.analysis(rules.length, source.length) !== 1) throw new Error()
       self.postMessage({ verified: "analysis" })
     } else if (action === "verify") {

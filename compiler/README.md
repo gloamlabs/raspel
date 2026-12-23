@@ -7,6 +7,7 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 | Goal | Entry point | Input model | Requirements |
 | --- | --- | --- | --- |
 | [Produce proof-carrying Wasm](../proof/README.md) | `raspelc certify POLICY PROGRAM -o NEW_DIR` | Complete fixed-input program | Rust and the standalone proof checker |
+| [Certify changing inputs](../proof/TEMPORAL.md) | `raspel::api::certify_temporal` | Fixed schedule, weighted translations | Rust and the standalone proof checker |
 | [Certify symbolic probability](../proof/PROBABILITY.md) | `raspelc certify --lift POLICY PROGRAM -o NEW_DIR` | Measured machine programs | Rust and the standalone proof checker |
 | [Certify unbounded counts](../proof/PROBABILITY.md) | `raspelc certify --analysis POLICY PROGRAM -o NEW_DIR` | Telescoping prior, analysis only | Rust and the standalone proof checker |
 | [Prove signed arithmetic locally](../docs/local-machine.md) | `raspelc prove --no-solver` or `Checker::check_machine` | Fixed Bool and signed Int inputs | Rust or the browser SDK |

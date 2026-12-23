@@ -1,0 +1,98 @@
+//! RSPT v1. The recipient supplies the entire expected schedule and kernel.
+//! An untrusted byte stream never selects an update, a policy or a program.
+use crate::{Result, TemporalSession, TransitionRow, MAX_ARTIFACT};
+
+pub const MAX_PLAN: usize = 1_048_576;
+const INVALID: &str = "invalid temporal plan";
+
+#[derive(Clone, Copy)]
+pub enum TemporalStep<'a> {
+    Release(&'a str),
+    Advance,
+}
+
+/// Canonical public header for producers. Validation of the kernel against
+/// the policy domain still occurs in the independent verifier.
+pub fn temporal_header(kernel: &[TransitionRow], schedule: &[TemporalStep<'_>]) -> Result<Vec<u8>> {
+    if !(1..=64).contains(&schedule.len())
+        || !matches!(schedule[0], TemporalStep::Release(_))
+        || !(1..=1024).contains(&kernel.len())
+    {
+        return Err(INVALID);
+    }
+    let mut out = b"RSPT\x01".to_vec();
+    out.extend((kernel.len() as u32).to_le_bytes());
+    let mut remaining = 4096usize;
+    for row in kernel {
+        if row.from.len() > 16 {
+            return Err(INVALID);
+        }
+        remaining = remaining.checked_sub(row.branches.len()).ok_or(INVALID)?;
+        out.push(row.from.len() as u8);
+        for &(lo, hi) in &row.from {
+            out.extend(lo.to_le_bytes());
+            out.extend(hi.to_le_bytes());
+        }
+        out.extend((row.branches.len() as u32).to_le_bytes());
+        for branch in &row.branches {
+            if branch.by.len() != row.from.len() {
+                return Err(INVALID);
+            }
+            out.extend(branch.weight.to_le_bytes());
+            for d in &branch.by {
+                out.extend(d.to_le_bytes());
+            }
+        }
+    }
+    out.push(schedule.len() as u8);
+    Ok(out)
+}
+
+/// Verify a fixed schedule from epoch zero and return its final state.
+/// This checks a proposed schedule. It cannot prove the host executed it.
+/// Modules are in release order, one exact binary per release.
+pub fn verify_temporal(
+    policy: &str,
+    kernel: &[TransitionRow],
+    schedule: &[TemporalStep<'_>],
+    modules: &[Vec<u8>],
+    proof: &[u8],
+) -> Result<TemporalSession> {
+    if proof.len() > MAX_PLAN || modules.len() > schedule.len() {
+        return Err(INVALID);
+    }
+    let header = temporal_header(kernel, schedule)?;
+    let mut data = proof.strip_prefix(header.as_slice()).ok_or(INVALID)?;
+    let mut modules = modules.iter();
+    let mut session: Option<TemporalSession> = None;
+    for step in schedule {
+        match step {
+            TemporalStep::Advance => {
+                data = data.strip_prefix(&[0]).ok_or(INVALID)?;
+                let current = session.as_mut().ok_or(INVALID)?;
+                current.advance(current.revision())?;
+            }
+            TemporalStep::Release(program) => {
+                let rest = data.strip_prefix(&[1]).ok_or(INVALID)?;
+                let (size, rest) = rest.split_at_checked(4).ok_or(INVALID)?;
+                let size = u32::from_le_bytes(size.try_into().map_err(|_| INVALID)?) as usize;
+                if size > MAX_ARTIFACT {
+                    return Err(INVALID);
+                }
+                let (cert, rest) = rest.split_at_checked(size).ok_or(INVALID)?;
+                let wasm = modules.next().ok_or(INVALID)?;
+                match &mut session {
+                    None => {
+                        session = Some(TemporalSession::start(policy, kernel, program, wasm, cert)?)
+                    }
+                    Some(current) => current.admit(current.revision(), program, wasm, cert)?,
+                }
+                data = rest;
+            }
+        }
+    }
+    if !data.is_empty() || modules.next().is_some() {
+        return Err(INVALID);
+    }
+    session.ok_or(INVALID)
+}

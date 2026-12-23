@@ -2,8 +2,10 @@
 //! optimizer, host callbacks or private input values enter this checker.
 #![forbid(unsafe_code)]
 mod compose;
-pub use compose::{Summary, MAX_SNAPSHOT};
+pub use compose::{Summary, TemporalSession, TransitionRow, WeightedShift, MAX_SNAPSHOT};
 mod cover;
+mod plan;
+pub use plan::{temporal_header, verify_temporal, TemporalStep, MAX_PLAN};
 mod probability;
 mod source;
 mod wasm;

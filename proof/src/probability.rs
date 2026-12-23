@@ -297,7 +297,7 @@ pub(super) fn inspect(
             Ok(())
         },
     )?;
-    rules.finish(&total, tail.as_ref(), is_count)
+    rules.finish(&total, tail.as_ref(), is_count, &mut 1_000_000)
 }
 
 impl Rules {
@@ -306,10 +306,10 @@ impl Rules {
         total: &Nat,
         tail: Option<&Tail>,
         is_count: impl Fn(usize) -> bool,
+        work: &mut usize,
     ) -> Result<()> {
-        let mut work = 1_000_000usize;
         for rule in self.limits {
-            rule.finish(total, tail.filter(|_| is_count(rule.target)), &mut work)?;
+            rule.finish(total, tail.filter(|_| is_count(rule.target)), work)?;
         }
         Ok(())
     }

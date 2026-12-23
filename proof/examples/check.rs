@@ -3,6 +3,10 @@
 fn main() {}
 
 #[cfg(target_arch = "wasm32")]
+#[path = "check/temporal.rs"]
+mod temporal;
+
+#[cfg(target_arch = "wasm32")]
 mod browser {
     use raspel_proof::{verify, Summary, MAX_SNAPSHOT};
     use std::cell::RefCell;
@@ -71,6 +75,13 @@ mod browser {
             };
             u32::from(parse().is_some())
         })
+    }
+
+    // Stateless preflight only. Never export an executable or create a session.
+    #[no_mangle]
+    pub extern "C" fn temporal(policy: usize, request: usize) -> u32 {
+        CANDIDATE.set(None);
+        BUFFER.with_borrow(|buf| u32::from(super::temporal::check(buf, policy, request).is_some()))
     }
 
     // Phase one runs before the storage transaction, with no history.
