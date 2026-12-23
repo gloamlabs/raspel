@@ -140,3 +140,57 @@ The finite compiler driver analyzes one invocation from the model baseline. The 
 A future conditional statement with effects needs a stronger rule. For example, an absent message can disclose a branch when a recipient knows an answer was due. Such a rule needs an explicit observation alphabet for silence, order and timing, plus a trace for each branch. The present grammar excludes conditional statements with effects rather than treating an absent record as free.
 
 A future effectful function can be represented by a map from argument columns to a result column and an ordered list of releases. Check that list in the caller’s incoming store. A fixed number of bits on the function type cannot encode whether the caller has already observed the same answer.
+
+## 6. A branch rule for total programs with fixed slots
+
+This section studies an extension of the finite grammar, following
+[Cyril's proposal in #21](https://github.com/gloamlabs/raspel/pull/21).
+Consider pure total expressions, sends to fixed recipients, sequencing,
+and conditionals. Every subexpression has a labelled result column over
+the original worlds. Sequence evaluates left to right and returns the
+second result. A conditional returns the selected arm's value. A send
+returns unit. There is no mutable store, early exit, failure or recursion.
+
+Give each syntactic send a distinct slot in evaluation order, placing
+the then slots before the else slots. Each recipient observes its own
+slots, with a distinct absent symbol for skipped sends. A single constant
+termination marker follows the whole trace. Neither durations nor host
+actions are observations in this model.
+
+Write R for the possible recipients of sends and D(o) for an observer's
+summary view. A missing view is constant. The rules are as follows.
+
+* Pure expressions contribute no recipients or disclosures.
+* A send includes the effects of evaluating its argument, adds its recipient
+  even for a constant message and joins the argument's labelled value into
+  that recipient's summary.
+* Sequence takes the union of recipients and joins summaries pointwise.
+* A conditional includes the guard and both arms' effects in the same way.
+  It also joins the guard value into the summary for every recipient in
+  either arm. Retain the pointwise selected result for subsequent uses.
+
+**Claim.** For each observer, agreement on D(o) implies identical slot
+traces. Every observer with a slot belongs to R.
+
+**Proof.** Induct on expressions, proving both statements together.
+A pure expression has no slots. A send preserves the argument's slots
+by induction and adds exactly the declared recipient. Agreement on the
+payload column makes the new slot equal. In a sequence, agreement on the
+join implies agreement on both summaries, so concatenation preserves
+equality and the union covers the slots.
+
+For a conditional, the guard's own slots agree by induction. An observer
+outside the union of the arms' recipient sets sees no arm slots by coverage.
+For every other observer the summaries include the guard, so the same arm
+runs in both worlds. Its slots agree by induction and the opposite arm's
+slots are absent in both. The union covers all slots. The final marker
+is constant. Joining a baseline or pooling member summaries preserves
+the implication by componentwise agreement.
+
+Two different constant payloads induce identical partitions in isolation.
+Retaining their labels until selection is essential for a later send.
+Likewise a conditional send of a constant can reveal its guard by silence.
+The [symbolic regression test](../tests/test_symbolic.py) enumerates all
+16 two-input guards with two choices of payload and checks pooled transcript
+counts independently. The argument does not establish soundness for
+variable termination, foreign callers or observations outside this model.

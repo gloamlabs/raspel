@@ -1024,6 +1024,31 @@ class Symbolic(unittest.TestCase):
             guard = f"if x {{ if y {{ {d} }} else {{ {c} }} }} else {{ if y {{ {b} }} else {{ {a} }} }}"
             self.invoke(policy, prefix + f"reveal y to r when {guard};", 0 if ok else 1)
 
+    def test_coalition_sees_guarded_omissions_and_conditional_labels(self):
+        # Independent truth tables over all four worlds. A learns x. B gets
+        # one of two distinct constants or silence. Each alone fits its
+        # budget, so only the combined transcript can cause a denial.
+        prefix = "input x: Bool; input y: Bool; "
+        policy = prefix + ("observer a budget 1; allow a x; "
+                           "observer b budget 2; allow b x; allow b y; "
+                           "coalition both a b budget 1; allow both x; allow both y;")
+        for mask in range(16):
+            visible = [(mask >> i) & 1 for i in range(4)]
+            a, b, c, d = ("true" if bit else "false" for bit in visible)
+            guard = (f"if x {{ if y {{ {d} }} else {{ {c} }} }} "
+                     f"else {{ if y {{ {b} }} else {{ {a} }} }}")
+            for index, name in enumerate(("x", "y")):
+                transcripts = set()
+                for i, present in enumerate(visible):
+                    world = (i // 2, i % 2)
+                    payload = (11 if world[index] else 22) if present else None
+                    transcripts.add((world[0], payload))
+                source = prefix + ("reveal x to a; "
+                                   f"reveal if {name} {{ 11 }} else {{ 22 }} to b when {guard};")
+                denied = len(transcripts) > 2
+                result = self.invoke(policy, source, int(denied))
+                self.assertIn("DENY both" if denied else "PASS both", result)
+
     def test_valid_request_decisions_add_no_width_even_for_coalitions(self):
         # Static bound 6 avoids a 65-copy query. The wide permission alone
         # supplies no useful bound on mathematical integers.
@@ -2360,6 +2385,7 @@ class Symbolic(unittest.TestCase):
         _, log = self.native_artifact(restricted, routed, "domain.ll", mode="llvm", env=env)
         self.assertIn("queries=1 rewrites=65", log)
         self.assertEqual(capture.read_text().count("(distinct "), 65)
+        self.assertIn("(set-option :timeout 1000)", capture.read_text())
 
         # A structural match is insufficient when the independent query
         # returns unknown. Only the individual fallback may rewrite slots.

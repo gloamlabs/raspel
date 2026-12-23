@@ -1102,7 +1102,12 @@ pub(crate) fn known_by_all(
     })
 }
 
-fn rewrite_domain(program: &Program, policy: &Policy, proposals: &[Rewrite]) -> String {
+fn rewrite_domain(
+    program: &Program,
+    policy: &Policy,
+    proposals: &[Rewrite],
+    options: &str,
+) -> String {
     let problem = Problem::local(program, policy, false, false);
     // A candidate can be a policy-only expression. The old output slice
     // alone does not necessarily include its definition or the guard.
@@ -1116,7 +1121,7 @@ fn rewrite_domain(program: &Program, policy: &Policy, proposals: &[Rewrite]) -> 
     }
     problem.include_domain_and_dependencies(&mut live);
     let (defs, domain) = problem.world(0, false, &live);
-    format!("{REWRITE_OPTIONS}{defs}(assert {})\n", and(domain))
+    format!("{options}{defs}(assert {})\n", and(domain))
 }
 
 fn difference(program: &Program, p: &Rewrite) -> Result<String> {
@@ -1171,7 +1176,10 @@ pub(crate) fn check_joint_rewrite(
     let proved = if let Some(query) = &universal {
         proves_joint_query(query)?
     } else {
-        let mut smt = rewrite_domain(program, policy, proposals);
+        // This single concrete query can contain 256 separate equalities.
+        // Give it more time up front. Retrying unknown would consume an
+        // additional query from the same 64-query speculation budget.
+        let mut smt = rewrite_domain(program, policy, proposals, "(set-option :timeout 1000)\n");
         smt.push_str("(assert (or");
         for p in proposals {
             write!(smt, " {}", difference(program, p)?).unwrap();
@@ -1190,7 +1198,7 @@ pub(crate) fn check_rewrites(
     if proposals.is_empty() {
         return Ok(vec![]);
     }
-    let mut smt = rewrite_domain(program, policy, proposals);
+    let mut smt = rewrite_domain(program, policy, proposals, REWRITE_OPTIONS);
     for p in proposals {
         writeln!(
             smt,

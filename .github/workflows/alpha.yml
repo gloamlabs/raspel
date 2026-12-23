@@ -94,6 +94,28 @@ jobs:
       - name: Compare ordinary and specialized mailbox snapshots
         run: python3 benchmarks/persistent.py --samples 8
 
+  symbolic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare the symbolic and finite checkers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang z3
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo fetch --locked --manifest-path compiler/Cargo.toml
+          clang --version
+          z3 --version
+      - name: Run all symbolic and weighted disclosure tests
+        run: |
+          python3 -m unittest discover -s tests -p 'test_risk.py' -v
+          python3 -m unittest discover -s tests -p 'test_symbolic.py' -v
+
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15
