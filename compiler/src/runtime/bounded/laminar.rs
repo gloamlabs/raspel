@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 const MAX_INPUTS: usize = 64;
 // Products of intervals visited, times summed sets, for all scopes.
 const MAX_WORK: usize = 16_000_000;
+// Answers and ranges kept per scope, so memory stays bounded as well as time.
+const MAX_STORED: usize = 8_000_000;
 
 /// Coefficients over policy input positions, plus a constant.
 #[derive(Clone, Default)]
@@ -386,6 +388,19 @@ fn shape(graph: &Program, policy: &Policy) -> Option<Model> {
     })
 }
 
+/// The same union of ranges, as sorted disjoint ranges.
+fn merged(mut spans: Vec<Span>) -> Vec<Span> {
+    spans.sort_unstable_by_key(|s| s.0);
+    let mut out: Vec<Span> = Vec::with_capacity(spans.len());
+    for s in spans {
+        match out.last_mut() {
+            Some(last) if s.0 <= last.1.saturating_add(1) => last.1 = last.1.max(s.1),
+            _ => out.push(s),
+        }
+    }
+    out
+}
+
 /// One cell's values of a target: the union of disjoint-or-overlapping ranges.
 fn count(mut spans: Vec<Span>) -> u128 {
     spans.sort_unstable_by_key(|s| s.0);
@@ -408,7 +423,7 @@ type Key = Vec<bool>;
 fn products(
     model: &Model,
     work: &mut usize,
-    mut visit: impl FnMut(&[usize], &[Span]),
+    mut visit: impl FnMut(&[usize], &[Span]) -> bool,
 ) -> Option<()> {
     let tested: Vec<usize> = (0..model.tree.sets.len())
         .filter(|&s| model.pieces[s].len() > 1)
@@ -422,15 +437,14 @@ fn products(
         choice: &mut Vec<usize>,
         own: &mut Vec<Span>,
         work: &mut usize,
-        visit: &mut dyn FnMut(&[usize], &[Span]),
+        visit: &mut dyn FnMut(&[usize], &[Span]) -> bool,
     ) -> Option<()> {
         *work = work.checked_sub(model.tree.sets.len())?;
         // Prune with the constraints chosen so far.
         let spans = reach(&model.tree, own);
         let Some(spans) = spans else { return Some(()) };
         if depth == tested.len() {
-            visit(choice, &spans);
-            return Some(());
+            return visit(choice, &spans).then_some(());
         }
         let s = tested[depth];
         let saved = own[s];
@@ -550,7 +564,13 @@ pub(crate) fn verify(
             list
         };
         let mut cells: BTreeMap<(Key, Key), Vec<Vec<Span>>> = BTreeMap::new();
+        let mut stored = MAX_STORED;
+        let cost = known.len() + trace.len() + targets.len() + 1;
         let done = products(&model, &mut work, |choice, spans| {
+            let Some(left) = stored.checked_sub(cost) else {
+                return false;
+            };
+            stored = left;
             let key = |ids: &[usize]| -> Key {
                 ids.iter()
                     .map(|&k| {
@@ -564,7 +584,11 @@ pub(crate) fn verify(
                 .or_insert_with(|| vec![Vec::new(); targets.len()]);
             for (i, &(set, _, _)) in targets.iter().enumerate() {
                 entry[i].push(spans[set]);
+                if entry[i].len() > 256 {
+                    entry[i] = merged(std::mem::take(&mut entry[i]));
+                }
             }
+            true
         });
         if done.is_none() {
             return Ok(None);
@@ -637,7 +661,13 @@ pub(crate) fn refines(
         };
         let mut seen: BTreeMap<Key, Key> = BTreeMap::new();
         let mut adds = false;
+        let mut stored = MAX_STORED;
+        let cost = before.len() + after.len() + 1;
         let done = products(&model, &mut work, |choice, _| {
+            let Some(left) = stored.checked_sub(cost) else {
+                return false;
+            };
+            stored = left;
             let key = |ids: &[usize]| -> Key {
                 ids.iter()
                     .map(|&k| {
@@ -654,6 +684,7 @@ pub(crate) fn refines(
                     seen.insert(b, a);
                 }
             }
+            true
         });
         if done.is_none() {
             return Ok(None);

@@ -172,6 +172,33 @@ fn overlapping_sums_are_left_to_the_other_provers() {
 }
 
 #[test]
+fn long_histories_stop_within_a_memory_budget() {
+    // Two independent inputs with 1,600 cuts each: about 2.6 million cells, each
+    // keyed by a 3,200-answer transcript. Storing them all would take gigabytes;
+    // the stored-answer budget hands the check back instead.
+    let policy = String::from(
+        "input a: Int; input b: Int;\n\
+        assume a >= 0 && a <= 1000000;\nassume b >= 0 && b <= 1000000;\n\
+        observer r budget unlimited;\nallow r a; allow r b;\n\
+        retain r 2 values of a;\nretain r 2 values of b;\n",
+    );
+    let mut program = String::from("input a: Int; input b: Int;\n");
+    for i in 0..1600 {
+        program.push_str(&format!("reveal a >= {} to r;\n", 3 + i * 600));
+        program.push_str(&format!("reveal b >= {} to r;\n", 7 + i * 600));
+    }
+    let started = std::time::Instant::now();
+    match decide(&policy, &program) {
+        Ok((v, lines)) => assert!(!laminar_line(&lines), "{v:?} {lines:?}"),
+        Err(e) => assert!(
+            e.contains("solver unavailable") || e.contains("INCONCLUSIVE"),
+            "{e}"
+        ),
+    }
+    assert!(started.elapsed().as_secs() < 60);
+}
+
+#[test]
 fn signed_machine_checks_are_unchanged() {
     // Only mathematical-integer analysis takes this path.
     // Signed validation must be safe on every machine input, so an assumed
