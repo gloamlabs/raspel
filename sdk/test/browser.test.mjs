@@ -171,6 +171,9 @@ function temporalExample() {
       long: {
         policy: readFileSync(join(dir, "long/policy.rpl"), "utf8"),
         source: readFileSync(join(dir, "long/silent.ras"), "utf8"),
+        sticky: file("long/sticky.rproof"),
+        bit: readFileSync(join(dir, "long/bit.ras"), "utf8"), bitWasm: file("long/bit.wasm"),
+        once: file("long/once.rproof"), twice: file("long/twice.rproof"),
         rotations: Array.from({ length: 6 }, (_, i) => file(`long/rotation-${i}.rproof`)),
         wasm: file("long/silent.wasm"), run: file("long/run.rproof"), steps: file("long/steps.rproof"),
       },
@@ -239,6 +242,18 @@ for (const engine of [chromium, webkit]) {
       const run = (ticks, bytes = p.long.run) => verifyTemporalPlan(p.long.policy, refresh,
         [first, { kind: "advanceBy", ticks }], new Uint8Array(bytes))
       await run(1000000000n)
+      const sticky = [0n, 1n].map(x => ({
+        from: [[x, x]], branches: [{ by: [0n], weight: 3 }, { by: [1n - 2n*x], weight: 1 }],
+      }))
+      const compressed = (ticks, kind = "advanceCompressed", bytes = p.long.sticky) =>
+        verifyTemporalPlan(p.long.policy, sticky, [first, { kind, ticks }], new Uint8Array(bytes))
+      await compressed(1_000_000_000n)
+      const show = { kind: "release", program: p.long.bit, wasm: new Uint8Array(p.long.bitWasm) }
+      const once = [first, { kind: "advanceCompressed", ticks: 1_000_000_000n }, show]
+      const twice = [...once, { kind: "advanceCompressed", ticks: 1n }, show]
+      await verifyTemporalPlan(p.long.policy, sticky, once, new Uint8Array(p.long.once))
+      const tampered = p.long.sticky.slice()
+      tampered[4] = 2
       await verifyTemporalPlan(p.long.policy, refresh, [first, ...Array(65).fill(advance)],
         new Uint8Array(p.long.steps))
       const rotation = [
@@ -252,6 +267,9 @@ for (const engine of [chromium, webkit]) {
           .then(() => true, () => false))
       }
       const attempts = [
+        verifyTemporalPlan(p.long.policy, sticky, twice, new Uint8Array(p.long.twice)),
+        compressed(1_000_000_000n, "advanceBy"), compressed(0n), compressed(999_999_999n),
+        compressed(1_000_000_000n, "advanceCompressed", tampered),
         run(1000000001n), run(1000000000n + (1n << 64n)), run(-1n),
         run(1000000000), run(1000000000n, p.long.run.slice(0, -1)),
         verifyTemporalPlan(p.policy, kernel, [a,advance,c], forged),
@@ -268,7 +286,7 @@ for (const engine of [chromium, webkit]) {
         attempt => attempt.then(() => false, () => true))) }
     }, plan)
     assert.deepEqual(temporal, {
-      analysis: true, rotated: [true,false,true,true,true,false], denied: Array(14).fill(true),
+      analysis: true, rotated: [true,false,true,true,true,false], denied: Array(19).fill(true),
     })
     const lift = await left.evaluate(async ({balanceRules, balanceStep, tailRules, tailStep, pair, analysis}) => {
       const { verifiedModule, verifyLiftAnalysis, startCertifiedSession } = await import("/proof.js")

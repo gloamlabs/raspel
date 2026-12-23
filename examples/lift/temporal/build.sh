@@ -4,7 +4,7 @@ set -eu
 out=${1:?provide a new output directory}
 cargo run --locked --manifest-path compiler/Cargo.toml --example temporal -- "$out"
 cargo run --locked --manifest-path compiler/Cargo.toml --example bounded_temporal -- "$out/long"
-cp examples/lift/temporal/rotation.html "$out/"
+cp examples/lift/temporal/rotation.html examples/lift/temporal/compression.html "$out/"
 (cd sdk && ./node_modules/.bin/tsc && npm run build:verifier)
 cp sdk/dist/proof.js sdk/dist/proof-worker.js sdk/dist/proof.wasm "$out/"
 cp examples/lift/temporal/index.html examples/lift/temporal/wallet.rpl "$out/"

@@ -80,6 +80,9 @@ pub(super) fn check(data: &[u8], policy: usize, request: usize) -> Option<()> {
     for _ in 0..count {
         match r.byte()? {
             0 => steps.push(TemporalStep::Advance),
+            3 => steps.push(TemporalStep::AdvanceCompressed(u64::from_le_bytes(
+                r.take(8)?.try_into().ok()?,
+            ))),
             2 => steps.push(TemporalStep::AdvanceBy(u64::from_le_bytes(
                 r.take(8)?.try_into().ok()?,
             ))),

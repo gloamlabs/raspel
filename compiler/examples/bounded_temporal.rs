@@ -1,7 +1,7 @@
 //! Check independent bit refresh without expanding a billion silent updates.
 use raspel::api::{
     certify_temporal,
-    TemporalStep::{Advance, AdvanceBy, Release},
+    TemporalStep::{Advance, AdvanceBy, AdvanceCompressed, Release},
     TransitionRow, WeightedShift,
 };
 use raspel_proof::verify_temporal;
@@ -29,6 +29,38 @@ fn main() -> Result<(), Box<dyn Error>> {
         state.obligations(),
         state.regions()
     );
+    // Keep the same prior and program. This time old correlations never
+    // vanish at any finite age. Exact deduplication cannot close this run.
+    let sticky = [0, 1].map(|x| TransitionRow {
+        from: vec![(x, x)],
+        branches: vec![
+            WeightedShift {
+                by: vec![0],
+                weight: 3,
+            },
+            WeightedShift {
+                by: vec![1 - 2 * x],
+                weight: 1,
+            },
+        ],
+    });
+    let compressed = [Release(source), AdvanceCompressed(1_000_000_000)];
+    let certified = certify_temporal(policy, &sticky, &compressed)?;
+    let bounded = verify_temporal(
+        policy,
+        &sticky,
+        &compressed,
+        &certified.modules,
+        &certified.proof,
+    )?;
+    assert!(bounded.is_conservative());
+    println!(
+        "RSPT v3 | {} proof bytes | {} ticks | {} obligations | {} rows",
+        certified.proof.len(),
+        bounded.epoch(),
+        bounded.obligations(),
+        bounded.regions()
+    );
     if let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) {
         fs::create_dir(&dir)?;
         rotations(&dir)?;
@@ -36,6 +68,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::write(dir.join("silent.ras"), source)?;
         fs::write(dir.join("silent.wasm"), &plan.modules[0])?;
         fs::write(dir.join("run.rproof"), plan.proof)?;
+        fs::write(dir.join("sticky.rproof"), certified.proof)?;
+        repeated_release(&dir, policy, source, &sticky)?;
         let mut expanded = [Advance; 66];
         expanded[0] = Release(source);
         fs::write(
@@ -79,5 +113,43 @@ fn rotations(dir: &std::path::Path) -> Result<(), Box<dyn Error>> {
         }
         fs::write(dir.join(format!("rotation-{offset}.rproof")), proposal)?;
     }
+    Ok(())
+}
+
+// The second disclosure is individually valid but breaks the lifetime budget.
+// Package a hostile proposal to exercise verifier rejection in the browser.
+fn repeated_release(
+    dir: &std::path::Path,
+    policy: &str,
+    source: &str,
+    kernel: &[TransitionRow],
+) -> Result<(), Box<dyn Error>> {
+    let bit = "input b: Bool; reveal b to shop;";
+    let run = [
+        Release(source),
+        AdvanceCompressed(1_000_000_000),
+        Release(bit),
+        AdvanceCompressed(1),
+        Release(bit),
+    ];
+    let good = certify_temporal(policy, kernel, &run[..3])?;
+    fs::write(dir.join("bit.ras"), bit)?;
+    fs::write(dir.join("bit.wasm"), &good.modules[1])?;
+    fs::write(dir.join("once.rproof"), &good.proof)?;
+    let mut forged = raspel_proof::temporal_header(kernel, &run)?;
+    let old = raspel_proof::temporal_header(kernel, &run[..3])?;
+    forged.extend(&good.proof[old.len()..]);
+    forged.push(3);
+    forged.extend(1u64.to_le_bytes());
+    let cert = raspel::api::certify_lift(policy, bit)?;
+    forged.push(1);
+    forged.extend((cert.proof.len() as u32).to_le_bytes());
+    forged.extend(cert.proof);
+    let mut modules = good.modules;
+    modules.push(cert.wasm);
+    if verify_temporal(policy, kernel, &run, &modules, &forged).err() != Some("budget exceeded") {
+        return Err("expected a lifetime budget refusal".into());
+    }
+    fs::write(dir.join("twice.rproof"), forged)?;
     Ok(())
 }

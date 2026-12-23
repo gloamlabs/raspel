@@ -388,7 +388,8 @@ fn portable_plan_pins_kernel_schedule_and_modules_and_checks_every_prefix() {
     for step in unsafe_plan {
         match step {
             Advance => mixed.push(0),
-            raspel_proof::TemporalStep::AdvanceBy(_) => unreachable!(),
+            raspel_proof::TemporalStep::AdvanceBy(_)
+            | raspel_proof::TemporalStep::AdvanceCompressed(_) => unreachable!(),
             Release(source) => {
                 let c = certify_lift(WALLET, source).unwrap();
                 mixed.push(1);

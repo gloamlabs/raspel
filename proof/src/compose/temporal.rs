@@ -1,6 +1,7 @@
 //! One exact joint marginal per distinct obligation, plus a designated current table.
 //! Each row pairs a historical box with its translated current image.
 //! All points in a row have the same per-point weight and transcript.
+mod envelope;
 mod kernel;
 use super::{
     intern, intersects, Builder, Cell, Result, Span, Summary, MAX_CELLS, MAX_FIELDS, MAX_PAIRS,
@@ -148,6 +149,10 @@ impl Pair {
     }
 }
 
+fn fields(now: &[Span], then: &Cell, weight: &Nat) -> usize {
+    8 + 4 * now.len() + then.facts.len() + then.labels.len() + weight.bits().div_ceil(64) as usize
+}
+
 fn accumulate(
     table: &mut Table,
     now: Vec<Span>,
@@ -155,12 +160,7 @@ fn accumulate(
     weight: Nat,
     work: &mut Work,
 ) -> Result<()> {
-    work.store(
-        8 + 4 * now.len()
-            + then.facts.len()
-            + then.labels.len()
-            + weight.bits().div_ceil(64) as usize,
-    )?;
+    work.store(fields(&now, &then, &weight))?;
     *table.entry(Pair { now, then }).or_default() += weight;
     if table.len() > MAX_CELLS {
         return Err(LIMIT);
@@ -192,6 +192,7 @@ pub struct TemporalSession {
     template: Summary,
     kernel: Kernel,
     history: Vec<Table>,
+    conservative: bool,
     epoch: u64,
     revision: u64,
 }
@@ -230,9 +231,16 @@ impl TemporalSession {
             template,
             kernel,
             history: vec![initial],
+            conservative: false,
             epoch: 0,
             revision: 0,
         })
+    }
+
+    /// True once a certified envelope was committed. Further checks may
+    /// conservatively reject releases that would pass with the exact past.
+    pub fn is_conservative(&self) -> bool {
+        self.conservative
     }
 
     pub fn epoch(&self) -> u64 {
@@ -336,13 +344,20 @@ impl TemporalSession {
     /// Atomically check a nonempty run of silent ticks. Skip only cycles
     /// witnessed by structural equality of the entire normalized state.
     pub fn advance_by(&mut self, expected: u64, ticks: u64) -> Result<()> {
-        self.advance_metered(expected, ticks, &mut PlanBudget::default())
+        self.advance_metered(expected, ticks, false, &mut PlanBudget::default())
+    }
+
+    /// Allow verified conservative compression of past obligations during
+    /// this run. The current marginal is always propagated exactly.
+    pub fn advance_compressed(&mut self, expected: u64, ticks: u64) -> Result<()> {
+        self.advance_metered(expected, ticks, true, &mut PlanBudget::default())
     }
 
     pub(crate) fn advance_metered(
         &mut self,
         expected: u64,
         ticks: u64,
+        compress: bool,
         budget: &mut PlanBudget,
     ) -> Result<()> {
         self.check_revision(expected)?;
@@ -352,6 +367,7 @@ impl TemporalSession {
         let revision = expected.checked_add(ticks).ok_or(LIMIT)?;
         let epoch = self.epoch.checked_add(ticks).ok_or(LIMIT)?;
         let mut remaining = ticks;
+        let mut conservative = self.conservative;
         let mut state = self.history.clone();
         // Brent's cycle detector needs one anchor regardless of elapsed time.
         // Each step to a repeated state has already passed all policy checks.
@@ -360,7 +376,7 @@ impl TemporalSession {
         let mut period = 0;
         while remaining > 0 {
             budget.ticks = budget.ticks.checked_sub(1).ok_or(LIMIT)?;
-            state = self.tick(&state, budget)?;
+            state = self.tick(&state, budget, compress, &mut conservative)?;
             remaining -= 1;
             period += 1;
             if state == anchor {
@@ -372,12 +388,19 @@ impl TemporalSession {
             }
         }
         self.history = state;
+        self.conservative = conservative;
         self.epoch = epoch;
         self.revision = revision;
         Ok(())
     }
 
-    fn tick(&self, previous: &[Table], budget: &mut PlanBudget) -> Result<Vec<Table>> {
+    fn tick(
+        &self,
+        previous: &[Table],
+        budget: &mut PlanBudget,
+        compress: bool,
+        conservative: &mut bool,
+    ) -> Result<Vec<Table>> {
         let mut work = Work::default();
         let mut history = Vec::new();
         let mut fresh = Table::new();
@@ -407,6 +430,16 @@ impl TemporalSession {
                 normalize(&mut fresh, expected.clone())?;
             }
             normalize(&mut out, expected)?;
+            // Only historical tables can be replaced. The current table
+            // generates the next exact prior and is always retained.
+            if compress && i + 1 < previous.len() {
+                if let Some(endpoint) = envelope::certify(old, &out, &mut work)? {
+                    *conservative = true;
+                    history.push(old.clone());
+                    history.push(endpoint);
+                    continue;
+                }
+            }
             history.push(out);
         }
         history.push(fresh);

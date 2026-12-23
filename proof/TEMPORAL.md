@@ -191,6 +191,11 @@ This method keeps each one until a resource limit blocks the operation.
 There is no rounding, sliding window or general constant-size exact
 representation promised for arbitrary kernels.
 
+[Certified conservative compression](COMPRESSION.md) extends the exact
+method to some nonrepeating histories. It keeps a segment of possible
+joint laws and checks both endpoints. An opt-in release can be refused
+even when the exact distribution would pass.
+
 ## Contract and wire format
 
 * Pin disjoint inclusive source boxes covering the legal domain exactly.
@@ -209,8 +214,10 @@ representation promised for arbitrary kernels.
   Integers are little-endian. A u32 row count precedes each row's u8 axis
   count, i64 endpoint pairs, u32 branch count and branches of u32 weight
   followed by one i64 offset per axis. Version 1 retains the u8 record
-  count for up to 64 ordinary records. Use version 2 exactly when there
-  are more records or any `AdvanceBy` run. It uses a u32 record count.
+  count for up to 64 ordinary records. Version 2 covers longer schedules
+  or `AdvanceBy` runs. Any `AdvanceCompressed` run selects version 3.
+  Both use a u32 record count. Record 3 carries a positive u64 tick
+  count and permits certified conservative compression during that run.
   Record 0 advances once. Record 2 carries a u64 count of at least two
   silent ticks. Record 1 carries a u32 length and an RSPP v2 proof binding
   the policy, program and exact module. The verifier rejects trailing

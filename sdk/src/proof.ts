@@ -83,6 +83,7 @@ export interface TransitionRow {
 
 export type TemporalStep = { readonly kind: "advance" } |
   { readonly kind: "advanceBy", readonly ticks: bigint } |
+  { readonly kind: "advanceCompressed", readonly ticks: bigint } |
   { readonly kind: "release", readonly program: string, readonly wasm: Uint8Array }
 
 /** Check a complete, pinned schedule without running code or updating storage. */
@@ -142,10 +143,11 @@ export async function verifyTemporalPlan(
   const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
   for (const step of steps) {
     if (step.kind === "advance") { byte(0); continue }
-    if (step.kind === "advanceBy") {
+    if (step.kind === "advanceBy" || step.kind === "advanceCompressed") {
+      const compressed = step.kind === "advanceCompressed"
       const ticks = step.ticks
-      if (typeof ticks !== "bigint" || ticks < 2n || ticks > 0xffffffffffffffffn) invalid()
-      byte(2)
+      if (typeof ticks !== "bigint" || ticks < (compressed ? 1n : 2n) || ticks > 0xffffffffffffffffn) invalid()
+      byte(compressed ? 3 : 2)
       view.setBigUint64(pos, ticks, true)
       pos += 8
       continue

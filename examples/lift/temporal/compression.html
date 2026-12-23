@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src 'self'; connect-src 'self'">
+<title>Raspel · One billion updates</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f4ef;color:#15171a;font:16px/1.48 system-ui,sans-serif;margin:auto;width:min(90%,860px);padding:5vh 0}
+header,nav,footer,.labels,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header{font-weight:700;font-size:21px}
+header small,footer a{margin-left:auto}
+small,footer{color:#585955;font-size:14px;font-weight:400}
+mark{width:33px;height:22px;background:linear-gradient(#15171a 25%,transparent 25% 38%,#15171a 38% 63%,transparent 63% 75%,#e94b2a 75%)}
+h1{font-size:clamp(36px,5vw,58px);letter-spacing:-.055em;line-height:1.05;margin:5vh 0 16px}
+p{max-width:75ch;margin:0 0 20px;color:#474844}
+nav{gap:3px}
+button{border:0;border-radius:5px;background:transparent;color:inherit;cursor:pointer;font:inherit;padding:8px 13px}
+button[aria-pressed=true],.actions button{background:#15171a;color:white}
+button:disabled{cursor:wait;opacity:.5}
+nav span{margin-right:auto}
+figure{margin:25px 0 32px;padding:12px 0 20px;border-block:1px solid #cecec9}
+.labels{justify-content:space-between;align-items:start;font-size:14px;font-weight:500}
+.labels span:last-child{text-align:right}
+.track{margin:30px 10px 14px;height:3px;background:#15171a;position:relative}
+.track:before,.track:after,.track i{position:absolute;border-radius:50%;width:11px;height:11px;top:-4px;background:#15171a;content:''}
+.track:before{left:-5px}
+.track:after{right:-5px}
+.track i{background:#d94222;width:20px;height:20px;top:-9px;margin-left:-10px;z-index:1}
+figcaption{margin-top:15px;font-variant-numeric:tabular-nums}
+figcaption strong{color:#ae341a}
+h2{font-size:25px;letter-spacing:-.04em;margin:0 0 9px}
+output{font-weight:600;display:block;min-height:60px;padding-top:12px}
+output[data-state=pass]{color:#176241}
+output[data-state=blocked]{color:#ac381d}
+footer{border-top:1px solid #ccc;padding-top:14px}
+a{color:inherit}
+@media(max-width:600px){nav span{width:100%}nav button{flex:auto;padding:7px 5px}.labels{font-size:13px}header small{font-size:12px}.actions button{font-size:14px}}
+</style>
+<header><mark aria-hidden="true"></mark>Raspel <small>Temporal probability</small></header>
+<main>
+<h1>One billion updates, ten rows</h1>
+<p>A private bit starts out equally likely to be 0 or 1. At each tick it flips with probability ¼. Every past bit still tells us something about the present. Two endpoints bound all those correlations.</p>
+<figure>
+<nav aria-label="Age of the earlier bit in ticks"><span>Ticks apart</span></nav>
+<div class="track" aria-hidden="true"><i></i></div>
+<div class="labels"><span>50% chance of matching<br>Independent endpoint</span><span>75% chance of matching<br>One tick apart</span></div>
+<figcaption aria-live="polite"></figcaption>
+<small>The marker is rounded to screen pixels. The verifier uses exact integer arithmetic.</small>
+</figure>
+<h2>Test a one-bit disclosure budget</h2>
+<p>After a billion silent updates, a shop asks for the current bit. One tick later, it asks again. Each answer alone fits the budget. Together they permit four answer pairs.</p>
+<div class="actions"><button disabled>Verify one answer</button><button disabled>Verify both answers</button></div>
+<output aria-live="polite">Loading the local verifier…</output>
+</main>
+<footer>RSPT v3 · Synthetic data · Local WebAssembly verification <a href="rotation.html">Try a rotating counter →</a></footer>
+<script type="module">
+import {verifyTemporalPlan} from "./proof.js"
+const nav = document.querySelector("nav")
+const ages = [1,2,3,8,64,1_000_000_000]
+function select(age){
+  for(const [i,button] of nav.querySelectorAll("button").entries())
+    button.setAttribute("aria-pressed",String(ages[i] === age))
+  document.querySelector(".track i").style.left = 100 * 2**(1-age) + "%"
+  const caption = document.querySelector("figcaption")
+  const chance = document.createElement("strong")
+  const power = document.createElement("sup")
+  power.textContent = "−" + (age+1).toLocaleString("en-US")
+  chance.append("½ + 2", power)
+  caption.replaceChildren("Exact match probability ",chance,age<10 ? " = " + (50+50*2**(-age)) + "%" : " (strictly above ½)")
+}
+for(const age of ages){
+  const btn = document.createElement("button")
+  btn.textContent = age===1_000_000_000 ? "1 billion" : String(age)
+  btn.onclick = () => select(age)
+  nav.append(btn)
+}
+select(2)
+const buttons = document.querySelectorAll(".actions button")
+const out = document.querySelector("output")
+async function read(name) {
+  const res = await fetch("long/"+name)
+  if(!res.ok) throw Error()
+  return new Uint8Array(await res.arrayBuffer())
+}
+const text = async name => new TextDecoder().decode(await read(name))
+const release = async name => ({kind:"release",program:await text(name+".ras"),wasm:await read(name+".wasm")})
+const tick = ticks => ({kind:"advanceCompressed",ticks})
+const kernel = [0n,1n].map(x => ({from:[[x,x]],branches:[{by:[0n],weight:3},{by:[1n-2n*x],weight:1}]}))
+try {
+  const policy = await text("policy.rpl")
+  const bit = await release("bit")
+  const once = [await release("silent"),tick(1_000_000_000n),bit]
+  const plans = [once,[...once,tick(1n),bit]]
+  const proofs = [await read("once.rproof"),await read("twice.rproof")]
+  async function verify(i) {
+    for (const button of buttons) button.disabled = true
+    out.textContent = "Verifying…"
+    out.dataset.state = ""
+    try {
+      await verifyTemporalPlan(policy,kernel,plans[i],proofs[i])
+      out.dataset.state = "pass"
+      out.textContent = "Verified · " + (i ? "Two answers" : "One answer")
+    } catch {
+      out.dataset.state = "blocked"
+      out.textContent = "Blocked · The plan did not verify"
+    } finally {
+      for (const button of buttons) button.disabled = false
+    }
+  }
+  buttons.forEach((b,i) => {b.onclick = () => verify(i)})
+  await verify(0)
+} catch {
+  out.textContent = "Unable to load the demo. Serve the complete folder over localhost."
+}
+</script>
+</html>

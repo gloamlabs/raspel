@@ -1,4 +1,4 @@
-//! RSPT v1 and v2. The recipient supplies the entire expected schedule and kernel.
+//! RSPT v1 through v3. The recipient supplies the entire expected schedule and kernel.
 //! An untrusted byte stream never selects an update, a policy or a program.
 use crate::{compose::PlanBudget, Result, TemporalSession, TransitionRow, MAX_ARTIFACT};
 
@@ -12,6 +12,8 @@ pub enum TemporalStep<'a> {
     Advance,
     /// Two or more consecutive silent ticks under the fixed kernel.
     AdvanceBy(u64),
+    /// One or more silent ticks allowing certified conservative compression.
+    AdvanceCompressed(u64),
 }
 
 /// Canonical public header for producers. Validation of the kernel against
@@ -23,13 +25,18 @@ pub fn temporal_header(kernel: &[TransitionRow], schedule: &[TemporalStep<'_>]) 
     {
         return Err(INVALID);
     }
-    let mut extended = schedule.len() > 64;
+    let mut version = if schedule.len() > 64 { 2 } else { 1 };
     let mut revision = 0u64;
     for step in &schedule[1..] {
         let ticks = match *step {
             TemporalStep::AdvanceBy(0 | 1) => return Err(INVALID),
             TemporalStep::AdvanceBy(n) => {
-                extended = true;
+                version = version.max(2);
+                n
+            }
+            TemporalStep::AdvanceCompressed(0) => return Err(INVALID),
+            TemporalStep::AdvanceCompressed(n) => {
+                version = 3;
                 n
             }
             _ => 1,
@@ -37,7 +44,7 @@ pub fn temporal_header(kernel: &[TransitionRow], schedule: &[TemporalStep<'_>]) 
         revision = revision.checked_add(ticks).ok_or(INVALID)?;
     }
     let mut out = b"RSPT".to_vec();
-    out.push(if extended { 2 } else { 1 });
+    out.push(version);
     out.extend((kernel.len() as u32).to_le_bytes());
     let mut remaining = 4096usize;
     for row in kernel {
@@ -61,7 +68,7 @@ pub fn temporal_header(kernel: &[TransitionRow], schedule: &[TemporalStep<'_>]) 
             }
         }
     }
-    if extended {
+    if version >= 2 {
         out.extend((schedule.len() as u32).to_le_bytes());
     } else {
         out.push(schedule.len() as u8);
@@ -89,19 +96,20 @@ pub fn verify_temporal(
     let mut budget = PlanBudget::default();
     for step in schedule {
         match step {
-            TemporalStep::Advance | TemporalStep::AdvanceBy(_) => {
-                let ticks = if let TemporalStep::AdvanceBy(n) = step {
-                    data = data
-                        .strip_prefix(&[2])
-                        .and_then(|d| d.strip_prefix(&n.to_le_bytes()))
-                        .ok_or(INVALID)?;
-                    *n
-                } else {
-                    data = data.strip_prefix(&[0]).ok_or(INVALID)?;
-                    1
-                };
+            TemporalStep::Advance => {
+                data = data.strip_prefix(&[0]).ok_or(INVALID)?;
                 let current = session.as_mut().ok_or(INVALID)?;
-                current.advance_metered(current.revision(), ticks, &mut budget)?;
+                current.advance_metered(current.revision(), 1, false, &mut budget)?;
+            }
+            TemporalStep::AdvanceBy(n) | TemporalStep::AdvanceCompressed(n) => {
+                let compress = matches!(step, TemporalStep::AdvanceCompressed(_));
+                let tag = if compress { 3 } else { 2 };
+                data = data
+                    .strip_prefix(&[tag])
+                    .and_then(|d| d.strip_prefix(&n.to_le_bytes()))
+                    .ok_or(INVALID)?;
+                let current = session.as_mut().ok_or(INVALID)?;
+                current.advance_metered(current.revision(), *n, compress, &mut budget)?;
             }
             TemporalStep::Release(program) => {
                 let rest = data.strip_prefix(&[1]).ok_or(INVALID)?;

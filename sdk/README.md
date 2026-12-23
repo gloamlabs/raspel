@@ -165,6 +165,8 @@ await verifyTemporalPlan(walletPolicy, [
 
 For two or more consecutive silent ticks use `{ kind: "advanceBy", ticks: 1_000_000_000n }` and the matching v2 proof. The count must be an unsigned 64-bit `bigint`. Up to 4,096 records fit the format. The checker skips only complete periods of a verified repeating state. Distinct histories may exhaust the work or storage limits and block admission.
 
+To allow [certified conservative compression](../proof/COMPRESSION.md), pin `{ kind: "advanceCompressed", ticks: 1_000_000_000n }` and a matching RSPT v3 proof. The count must be a positive unsigned 64-bit `bigint`. The worker constructs and verifies the bounds locally. A bound may block a release that exact history would allow. Future records retain the bounds. Use ordinary updates throughout the schedule when exact verification is required.
+
 The promise resolves to `undefined` on success. It returns no executable and leaves IndexedDB unchanged. Keep execution and persistent admission in the trusted host. Errors, wrong worker responses and timeouts must block release. The browser transport caps the combined policy, kernel, expected sources, modules and proof at 1 MiB.
 
 To try the interactive example, run these commands from the repository root after installing SDK dependencies and the Rust Wasm target.
@@ -176,6 +178,8 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory "$out"
 ```
 
 Open [the wallet example](http://127.0.0.1:8765). Check 4, then 3. Each standalone certificate passes. Only the first schedule passes with the previous answer included.
+
+Try [One billion updates, ten rows](http://127.0.0.1:8765/compression.html) to explore the endpoint bound. Check the single answer, then verify both answers against the same one-bit budget.
 
 Open [Six billion updates later](http://127.0.0.1:8765/rotation.html) on the same server. Each button checks a separate RSPT v2 plan for a counter cycling through six values. The two releases are identical in every plan. Adding one tick to six billion makes a pair of negative answers identify the starting value.
 
