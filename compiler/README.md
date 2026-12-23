@@ -18,6 +18,7 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 | Check programs across runs | `raspelc session` | Saved policy and retained programs | Rust 1.89+ and Z3 |
 | Enforce releases locally | `raspelc runtime` | Fixed or changing inputs and recipient mailboxes | Unix, Rust 1.89+ and Z3 for new proofs |
 | Inspect typed registers | `raspelc PROGRAM.ras` | Source only | Rust toolchain |
+| [Check weighted release sequences](../docs/robust-lift.md) | `raspelc weighted` or `raspel::api::WeightedSession` | Explicit positive weights in a finite `.rsp` model | Rust |
 | Simulate cases or check posterior lift | `python3 raspelc.py` | `.rsp` finite model | Python 3.9+ and Rust toolchain |
 
 ## Prove and run a program

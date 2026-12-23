@@ -10,6 +10,7 @@ mod runtime;
 mod session;
 mod storage;
 mod symbolic;
+mod weighted;
 
 use std::{collections::HashMap, env, fs, process::ExitCode};
 
@@ -668,6 +669,7 @@ fn diagnostic(path: &str, source: &str, message: String) -> String {
 }
 
 const USAGE: &str = "usage: raspelc prove [--math-int | --no-solver] POLICY.rpl PROGRAM.ras
+       raspelc weighted POLICY.rsp VIEW OBSERVER [VIEW OBSERVER ...]
        raspelc certify POLICY.rpl PROGRAM.ras -o NEW_DIR
        raspelc build [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT
        raspelc object [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.o
@@ -697,6 +699,9 @@ const USAGE: &str = "usage: raspelc prove [--math-int | --no-solver] POLICY.rpl 
 
 fn driver(args: &[String]) -> Result<bool> {
     if let [cmd, rest @ ..] = args {
+        if cmd == "weighted" {
+            return weighted::driver(rest);
+        }
         if cmd == "certify" {
             return certificate::driver(rest);
         }

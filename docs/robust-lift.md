@@ -1,6 +1,6 @@
 # Lift under uncertainty about the weights
 
-The finite Python checker accepts `max_lift_robust <target> <limit> <epsilon>`
+The Rust and Python finite checkers accept `max_lift_robust <target> <limit> <epsilon>`
 in an observer or coalition with explicit positive world weights. Use an integer
 or fraction at least one for the limit. Epsilon is in [0, 1) and accepts decimal
 or fractional notation. Both comparisons are exact. The Rust symbolic checker
@@ -18,8 +18,57 @@ The declared lift is 1. The robust check denies the step. With epsilon 1/2,
 a contaminant placing 1/9 on a and 8/9 on d changes the weights from
 (1,2,2,4) to proportional weights (2,2,2,12). Seeing signal 0 raises the
 probability of secret 0 from 2/9 to 1/2, a lift of 9/4. Every single-world
-contaminant gives a maximum of only 2. A denial reports a violating lift.
+contaminant gives a maximum of only 2. The Python checker reports a violating lift.
 It need not be the maximum.
+
+## Running a weighted session in Rust
+
+From the repository root, build the CLI and try these two sequences. Each
+command ends in a deliberate denial with exit code 1.
+
+```sh
+cargo build --locked --manifest-path compiler/Cargo.toml
+compiler/target/debug/raspelc weighted examples/robust_lift.rsp signal reader
+compiler/target/debug/raspelc weighted examples/noisy.rsp first meter first meter second display
+```
+
+Each pair names a declared view and an individual recipient. The first
+command denies step 1. The second passes steps 1 and 2 because repetition
+adds no distinction. The pooled history of meter and display violates the
+coalition's ordinary lift limit on step 3. Invalid input returns code 2.
+The CLI reports step decisions without printing witness worlds or labels.
+
+The [Rust API](../compiler/src/weighted/mod.rs) also accepts multiple
+recipients in a single atomic proposal. Keep one session for the full
+lifetime of the modeled history and release only on `Ok(Verdict::Verified)`.
+
+```rust
+use raspel::api::{Verdict, WeightedSession};
+
+let mut history = WeightedSession::new(&policy_text)?;
+let decision = history.admit("signal", &["reader"])?;
+assert_eq!(decision, Verdict::Denied);
+```
+
+A trusted host can also call `history.admit_column(&labels, &["reader"])`.
+Supply one computed observation per world in declaration order. For example,
+`[Some(0), Some(0), None, None]` reveals exactly the same partition as
+`signal` in the four-world example. The constant message can still disclose
+a fact through silence. The host must model the entire observable result
+and enforce delivery. The checker cannot detect omitted observations.
+
+Each scope retains its original baseline and one current partition. For a
+coalition, refine its partition once whenever any member receives the view.
+Every changed partition must pass authority, budget, preservation, retention
+and all declared lift rules before committing any update. The number of
+stored partition entries depends on worlds and scopes, independent of the
+number of steps.
+
+A new process or session starts from the baseline. This mode checks columns
+over a trusted fixed table. It has no durable storage, symbolic
+probability inference or delivery mechanism. Use the Python SQLite checker
+for history across invocations. Only include outcomes represented in the
+table and model any observable absence as a distinct label.
 
 ## Exact threshold decision
 
@@ -49,6 +98,24 @@ throughout [0,E]. The quadratic is convex. Its minimum occurs at
 one rational test per occupied pair, including possible interior violations.
 At ε = 0 the decision agrees with ordinary lift. The bound concerns cumulative
 observations of the modeled worlds. It does not cover unmodeled worlds.
+
+## Integer implementation
+
+For ε = p/q, multiply the original masses by q−p and set E = pT, where T
+is the original total. This preserves all probability ratios. For a limit
+n/d, define F(x) = n(H+x)(S+x) − d(B+E)(A+x) using these scaled masses.
+Let D = d(B+E) − n(H+S). Then F(x) = F(0) − Dx + nx².
+
+* If D ≤ 0, the minimum is at zero.
+* If D ≥ 2nE, the minimum is at E.
+* Otherwise the minimum is at D/(2n). Check 4nF(0) ≥ D² exactly.
+
+The [Rust kernel](../compiler/src/weighted/lift.rs) uses arbitrary-precision
+integers throughout. It groups occupied cells in one pass per target and
+checks each pair once. A separate test maximizes the ratio directly and
+compares the two decisions on 10,500 small cell configurations.
+[Sequence tests](../tests/test_weighted.py) compare Rust and Python over
+128 seeded models with known baselines, repeated observations and coalitions.
 
 Thanks to [Cyril](https://github.com/gloamlabs/raspel/pull/22) for proposing
 the policy and contamination model.

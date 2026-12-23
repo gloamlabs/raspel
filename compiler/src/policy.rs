@@ -338,7 +338,7 @@ fn append_mode(source: &str, graph: &mut Program, arithmetic: bool) -> Result<Po
                     _ => return Err(op.error("coalitions inherit member baselines")),
                 }
             }
-            "max_lift" | "weights" => {
+            "max_lift" | "max_lift_robust" | "weights" => {
                 return Err(
                     op.error("probability requires a measure; use the weighted finite checker")
                 )

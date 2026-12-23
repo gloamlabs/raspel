@@ -61,6 +61,7 @@ jobs:
             test_symbolic.Symbolic.test_mixed_batch_reports_only_the_proven_authority_failure \
             test_symbolic.Symbolic.test_text_strategy_witness \
             test_symbolic.Symbolic.test_text_input_coalition_has_a_presence_witness
+          RASPELC=compiler/target/release/raspelc python3 -m unittest discover -s tests -p 'test_weighted.py' -v
           python3 -m unittest discover -s tests -p 'test_compiler.py' -v
           python3 -m unittest discover -s tests -p 'test_runtime.py' -v
           python3 -m unittest discover -s tests -p 'test_language.py' -v
