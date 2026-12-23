@@ -1,6 +1,7 @@
 //! Translate checked SSA into unit sums and threshold tests without
 //! evaluating a private input. Unsupported arithmetic declines this path.
-use super::bounds::{edge, layout, Bounds, Edge, Range, INF};
+use super::bounds::{Bounds, Edge, Range, INF};
+use super::layout::Plan;
 use crate::{policy::Policy, Program, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,14 +85,16 @@ pub(super) struct Test {
 }
 
 pub(super) struct Model {
-    pub root: Bounds,
-    pub valid: bool,
+    pub roots: Vec<(i128, Bounds)>,
+    pub pivot: u64,
+    pub label: &'static str,
+    pub inputs: usize,
     pub tests: BTreeMap<usize, Test>,
     pub sums: BTreeMap<usize, (u64, Edge)>,
 }
 
 impl Model {
-    pub fn build(g: &Program, p: &Policy) -> Option<Self> {
+    pub fn build(g: &Program, p: &Policy, overlap: bool) -> Option<Self> {
         let n = p.inputs.len();
         if !(1..=64).contains(&n)
             || p.requires_grants()
@@ -203,19 +206,39 @@ impl Model {
         for id in &observations {
             family.insert(flags.get(id)?.mask);
         }
-        let order = layout(n, &family)?;
-        let mut root = Bounds::new(n);
-        for (mask, interval) in constraints {
-            root.require(edge(mask, &order)?, interval);
-        }
-        let valid = root.close();
-        if valid
-            && (0..n).any(|i| {
-                let (lo, hi) = root.range((i, i + 1));
-                lo < i128::from(i64::MIN) || hi > i128::from(i64::MAX)
-            })
+        let plan = Plan::find(n, &family, &constraints, overlap)?;
+        let copies = (plan.domain.1 - plan.domain.0 + 1) as usize;
+        if copies.checked_mul((n + 1).pow(3) + constraints.len())? > 32_000_000
+            || copies * (n + 1).pow(2) * size_of::<i128>() > 8 << 20
         {
             return None;
+        }
+        let mut roots = Vec::new();
+        for value in plan.domain.0..=plan.domain.1 {
+            let mut root = Bounds::new(n);
+            if plan.pivot != 0 {
+                root.require(plan.edge(plan.pivot)?, (0, 0));
+            }
+            for &(mask, (lo, hi)) in &constraints {
+                let offset = if mask & plan.pivot != 0 { value } else { 0 };
+                root.require(
+                    plan.edge(mask)?,
+                    (
+                        if lo == -INF { -INF } else { lo - offset },
+                        if hi == INF { INF } else { hi - offset },
+                    ),
+                );
+            }
+            if !root.close() {
+                continue;
+            }
+            if (0..n).any(|i| {
+                let (lo, hi) = root.range((i, i + 1));
+                lo < i128::from(i64::MIN) || hi > i128::from(i64::MAX)
+            }) {
+                return None;
+            }
+            roots.push((value, root));
         }
         let mut tests = BTreeMap::new();
         for id in observations {
@@ -224,7 +247,7 @@ impl Model {
             tests.insert(
                 id,
                 Test {
-                    edge: edge(t.mask, &order)?,
+                    edge: plan.edge(t.mask)?,
                     band: t.band,
                     mask: t.mask,
                 },
@@ -232,11 +255,13 @@ impl Model {
         }
         let mut sums = BTreeMap::new();
         for (id, mask) in amounts {
-            sums.insert(id, (mask, edge(mask, &order)?));
+            sums.insert(id, (mask, plan.edge(mask)?));
         }
         Some(Self {
-            root,
-            valid,
+            roots,
+            pivot: plan.pivot,
+            label: plan.label,
+            inputs: n,
             tests,
             sums,
         })

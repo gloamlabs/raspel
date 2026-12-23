@@ -85,14 +85,14 @@ Every leaf fixes all observed Booleans and projects to one interval per target. 
 
 ### 4. Check each obligation separately
 
-- **Authority** requires equal prior knowledge and permissions to imply equal transcripts. Exact sum permissions suffice when their maximal subsets cover the tested sum. Laminarity makes those maximal subsets disjoint. Remaining predicates are checked for determinism given prior knowledge and Boolean permissions. When exact grants might resolve an apparent conflict, this path abstains.
+- **Authority** requires equal prior knowledge and permissions to imply equal transcripts. The checker tests the rational span of exact sum permissions. In particular, maximal permitted subsets that cover a laminar sum suffice because they are disjoint. Remaining predicates are checked for determinism given prior knowledge and Boolean permissions. When exact grants might resolve an apparent conflict, this path abstains.
 - **Budget** counts distinct transcripts within each prior-knowledge class. Permission values never enter the reader's view just because they were allowed.
 - **Retention** checks each target's union cardinality against its floor. **Preservation** compares it to the baseline cardinality. Each transcript support is a finite subset of its baseline, so equality of sizes suffices.
 - **History** changes if two transcripts have the same baseline and old prefix but different extensions. Equal prefixes are contiguous in lexicographic order, so it suffices to compare neighboring distinct transcripts.
 
 ## Scope and limits
 
-The [Rust implementation](../compiler/src/symbolic/nested.rs) operates on fixed inputs under `--math-int`. Between 1 and 64 integer inputs must be provably bounded within the signed 64-bit range. Sums may go beyond that range. This is mathematical analysis and does not certify machine arithmetic. Simple conjunctions of interval bounds, Boolean comparisons, unit sums with constant offsets and a common sign, and individual and coalition scopes are supported. Crossing sums such as $x+y$ and $y+z$, general nonlinear expressions, conditional releases, capabilities and unsupported assumptions leave this path.
+The [Rust implementation](../compiler/src/symbolic/nested.rs) operates on fixed inputs under `--math-int`. Between 1 and 64 integer inputs must be provably bounded within the signed 64-bit range. Sums may go beyond that range. This is mathematical analysis and does not certify machine arithmetic. Simple conjunctions of interval bounds, Boolean comparisons, unit sums with constant offsets and a common sign, and individual and coalition scopes are supported. The broader [overlapping sums checker](overlapping-sums.md) handles some crossing families such as $x+y$ and $y+z$. General nonlinear expressions, conditional releases, capabilities and unsupported assumptions leave this path.
 
 The implementation limits normalized expression size, scope columns, work across scopes and estimated per-scope storage. The general checker can try another proof method. Rust's `Checker::check_nested` and the [browser SDK](../sdk/README.md) method `verifyNested` run only this proof and return an error for unsupported inputs or exhausted limits. Both take the complete proposed transcript. Hosts must withhold output on denial or error. Neither method persists history.
 

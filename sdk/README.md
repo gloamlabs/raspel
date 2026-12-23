@@ -122,6 +122,28 @@ await sdk.verifyNested(rules, both)  // false
 
 The rejected question could narrow the payment to 3,000 possible amounts. Unsupported policies or exhausted proof limits reject the promise. Only an explicit `true` passes the check.
 
+## Check overlapping sums
+
+Use `verifySums` to check a complete transcript of [overlapping reports](../docs/overlapping-sums.md) with mathematical integers. This also accepts nested sums. It does not read or update stored sessions.
+
+```ts
+const fields = "input bonus: Int; input fees: Int; input base: Int;"
+const reports = fields + `
+  assume bonus >= 0 && bonus <= 10000;
+  assume fees >= 0 && fees <= 1000000000;
+  assume base >= 0 && base <= 1000000000;
+  observer reviewer budget 2;
+  allow reviewer bonus + base >= 30000;
+  allow reviewer base + fees >= 23000;
+  retain reviewer 5000 values of base;`
+const earlier = fields + "reveal bonus + base >= 30000 to reviewer;"
+const next = earlier + "reveal base + fees >= 23000 to reviewer;"
+await sdk.verifySums(reports, earlier) // true
+await sdk.verifySums(reports, next)    // false
+```
+
+A failed proof returns false. An unsupported case or exhausted resource limit rejects the promise. Only an explicit true permits proceeding.
+
 ## Check a complete payroll trace
 
 `verifyAffine` checks an independent [affine proof](../docs/private-arithmetic.md) over unrestricted mathematical integers in the same WebAssembly worker. Include the full history in the proposed program. This method never reads or updates IndexedDB.

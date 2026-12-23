@@ -1,0 +1,12 @@
+input bonus: Int;
+input fees: Int;
+input base: Int;
+assume bonus >= 0 && bonus <= 10000;
+assume fees >= 0 && fees <= 1000000000;
+assume base >= 0 && base <= 1000000000;
+
+observer reviewer budget 2;
+allow reviewer bonus + base >= 30000;
+allow reviewer base + fees >= 23000;
+allow reviewer base + fees >= 25000;
+retain reviewer 5000 values of base;

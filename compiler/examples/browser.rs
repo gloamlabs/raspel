@@ -57,12 +57,14 @@ mod browser {
                 _ => Err("invalid machine operation".into()),
             };
         }
-        if matches!(mode, 3 | 7) {
+        if matches!(mode, 3 | 7 | 8) {
             if !edge.is_empty() || !input.is_empty() {
                 return Err("independent proofs require the full trace in one program".into());
             }
             let checker = Checker::new(policy, Integers::Mathematical)?;
-            let (verdict, tag) = if mode == 7 {
+            let (verdict, tag) = if mode == 8 {
+                (checker.check_sums(source)?, "sums")
+            } else if mode == 7 {
                 (checker.check_nested(source)?, "nested")
             } else {
                 (checker.check_affine(source)?, "affine")

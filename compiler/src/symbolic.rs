@@ -874,7 +874,7 @@ pub(crate) fn verify_using(
         if let Some(decision) = thresholds::verify(program, policy, output)? {
             return Ok(decision);
         }
-        if let Some(decision) = nested::verify(program, policy, output)? {
+        if let Some(decision) = nested::verify(program, policy, output, true)? {
             return Ok(decision);
         }
     }

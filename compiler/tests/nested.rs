@@ -205,7 +205,8 @@ fn unsupported_inputs_do_not_silently_pass() {
         BOTH
     )
     .is_err());
-    let p = format!("{INPUTS} {DOMAIN} observer r budget 1; allow r x+y; allow r y+z;");
+    let p =
+        format!("{INPUTS} {DOMAIN} observer r budget 1; allow r x+y; allow r y+z; assume x != 1;");
     assert_eq!(
         Checker::new(&p, Mathematical)
             .unwrap()

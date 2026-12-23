@@ -472,6 +472,18 @@ for (const engine of [chromium, webkit]) {
     const inputs = "input x: Int; input y: Int; input z: Int;"
     const rules = inputs + "observer team budget unlimited; allow team x+y+z; allow team x+y; retain team 2 values of z;"
     const total = inputs + "reveal x+y+z to team;"
+    const reports = read("../../examples/overlap/reports.rpl").toString()
+    const joint = read("../../examples/overlap/both.ras").toString()
+    assert.equal(await call(left, "verifySums", reports, joint), no)
+    assert.equal(await call(left, "verifySums", reports, joint.replace("23000", "25000")), ok)
+    await assert.rejects(call(left, "verifyNested", reports, joint))
+    await assert.rejects(call(left, "verifySums", reports, "malformed"))
+    const cycle = inputs + "assume x>=0 && x<=2 && y>=0 && y<=2 && z>=0 && z<=2;" +
+      "observer r budget 3; allow r x; allow r y; allow r z; retain r 2 values of x;"
+    const triangles = inputs + "reveal x+y==2 to r; reveal y+z==2 to r; reveal z+x==2 to r;"
+    assert.equal(await call(left, "verifySums", cycle, triangles), no)
+    assert.equal(await call(left, "verifySums", cycle.replace("2 values", "1 values"), triangles), ok)
+    await assert.rejects(call(left, "verifySums", cycle.replaceAll("<=2", "<=500"), triangles))
     const receiptPolicy = read("../../examples/receipts/lender.rpl").toString()
     const receiptProgram = read("../../examples/receipts/both.ras").toString()
     assert.equal(await call(left, "verifyNested", receiptPolicy, receiptProgram), no)

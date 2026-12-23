@@ -1,9 +1,10 @@
-//! Exact support for Boolean observations of nested integer sums.
+//! Exact support for Boolean observations of integer sums.
 //! The partition is on public predicates, never on a concrete answer.
 mod bounds;
+mod layout;
 mod model;
 
-use super::{Policy, Program, Result, Scope};
+use super::{affine::Basis, Policy, Program, Result, Scope};
 use bounds::{Bounds, Edge, Range};
 use model::Model;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,8 +16,8 @@ type Cells = BTreeMap<Vec<bool>, BTreeMap<Vec<bool>, Projections>>;
 const WORK: usize = 32_000_000;
 const STORAGE: usize = 16 << 20;
 
-// Only split a reachable interval. A laminar family has at most 2n-1
-// distinct sums, so the stack depth is independent of the number of cuts.
+// Only split a reachable interval. Bound recursion by the number of
+// distinct axes with actual cuts, checked before entering the traversal.
 fn visit(
     state: &Bounds,
     axes: &[(Edge, Cuts)],
@@ -76,84 +77,105 @@ impl Model {
                     grants.push(id);
                 }
             }
-            // The maximal granted subsets are disjoint. If they cover a
-            // test's sum, equal raw permissions force equal test results.
+            // A union of overlapping permissions may count a shared term
+            // twice. Require a linear identity on the original inputs, even
+            // when a slice has temporarily fixed one of those inputs.
+            let row = |mask: u64| {
+                (0..self.inputs)
+                    .map(|i| i128::from((mask >> i) & 1))
+                    .collect::<Vec<_>>()
+            };
+            let mut span = Basis::default();
+            for &mask in &raw {
+                span.insert(&row(mask), work)?;
+            }
             for &id in &s.trace {
-                *work = work.checked_sub(raw.len())?;
                 let mask = self.tests[&id].mask;
-                let cover = raw.iter().filter(|&&r| r & mask == r).fold(0, |a, r| a | r);
-                if mask != cover {
+                if !raw.contains(&mask) && (raw.is_empty() || !span.contains(&row(mask), work)?) {
                     residual.push(id);
                 }
             }
-            targets.extend(s.minimums.iter().map(|r| self.sums[&r.target].1));
-            targets.extend(s.protected.iter().map(|r| self.sums[&r.0].1));
+            targets.extend(s.minimums.iter().map(|r| self.sums[&r.target]));
+            targets.extend(s.protected.iter().map(|r| self.sums[&r.0]));
         }
         if residual.is_empty() {
             grants.clear();
         }
-        let mut cuts = BTreeMap::<Edge, Cuts>::new();
-        for id in s.known.iter().chain(&s.trace).chain(&grants) {
-            let t = self.tests[id];
-            let (lo, hi) = self.root.range(t.edge);
-            for cut in [t.band.0, t.band.1 + 1] {
-                if lo < cut && cut <= hi {
-                    cuts.entry(t.edge).or_default().insert(cut);
-                }
-            }
-        }
-        let axes: Vec<_> = cuts.into_iter().collect();
         let mut cells = Cells::new();
         let mut authority = BTreeMap::new();
         let mut unauthorized = false;
         let mut space = STORAGE;
         let cols = s.known.len() + s.trace.len() + grants.len();
-        visit(&self.root, &axes, work, &mut |state, work| {
-            *work = work.checked_sub(1 + 2 * cols + targets.len())?;
-            // Charge even when an existing transcript absorbs this leaf.
-            space = space.checked_sub(1024 + 8 * cols + 256 * targets.len())?;
-            let key = |ids: &[usize]| -> Option<Vec<bool>> {
-                ids.iter()
-                    .map(|id| {
-                        let t = self.tests[id];
-                        let (lo, hi) = state.range(t.edge);
-                        if hi < t.band.0 || lo > t.band.1 {
-                            Some(false)
-                        } else if lo >= t.band.0 && hi <= t.band.1 {
-                            Some(true)
-                        } else {
-                            // A missing split must never select one representative.
-                            None
-                        }
-                    })
-                    .collect()
-            };
-            let base = key(&s.known)?;
-            if !residual.is_empty() {
-                let answer = key(&residual)?;
-                if *authority
-                    .entry((base.clone(), key(&grants)?))
-                    .or_insert_with(|| answer.clone())
-                    != answer
-                {
-                    // Raw grants may distinguish the two worlds indirectly.
-                    // A failed sufficient test cannot establish a violation.
-                    if !raw.is_empty() {
-                        return None;
+        // Keep all maps and budgets across slices. The pivot is neither
+        // baseline knowledge nor permission to distinguish observations.
+        for &(value, ref root) in &self.roots {
+            *work = work.checked_sub(1 + cols)?;
+            let offset = |mask: u64| if mask & self.pivot != 0 { value } else { 0 };
+            let band = |t: model::Test| (t.band.0 - offset(t.mask), t.band.1 - offset(t.mask));
+            let mut cuts = BTreeMap::<Edge, Cuts>::new();
+            for id in s.known.iter().chain(&s.trace).chain(&grants) {
+                let t = self.tests[id];
+                let (lo, hi) = root.range(t.edge);
+                let (start, end) = band(t);
+                for cut in [start, end + 1] {
+                    if lo < cut && cut <= hi {
+                        cuts.entry(t.edge).or_default().insert(cut);
                     }
-                    unauthorized = true;
                 }
             }
-            let cell = cells
-                .entry(base)
-                .or_default()
-                .entry(key(&s.trace)?)
-                .or_insert_with(|| vec![Vec::new(); targets.len()]);
-            for (spans, &edge) in cell.iter_mut().zip(&targets) {
-                spans.push(state.range(edge));
+            let axes: Vec<_> = cuts.into_iter().collect();
+            if axes.len() > 128 {
+                return None;
             }
-            Some(())
-        })?;
+            visit(root, &axes, work, &mut |state, work| {
+                *work = work.checked_sub(1 + 2 * cols + targets.len())?;
+                // Charge even when an existing transcript absorbs this leaf.
+                space = space.checked_sub(1024 + 8 * cols + 256 * targets.len())?;
+                let key = |ids: &[usize]| -> Option<Vec<bool>> {
+                    ids.iter()
+                        .map(|id| {
+                            let t = self.tests[id];
+                            let (lo, hi) = state.range(t.edge);
+                            let (start, end) = band(t);
+                            if hi < start || lo > end {
+                                Some(false)
+                            } else if lo >= start && hi <= end {
+                                Some(true)
+                            } else {
+                                // A missing split must never select one representative.
+                                None
+                            }
+                        })
+                        .collect()
+                };
+                let base = key(&s.known)?;
+                if !residual.is_empty() {
+                    let answer = key(&residual)?;
+                    if *authority
+                        .entry((base.clone(), key(&grants)?))
+                        .or_insert_with(|| answer.clone())
+                        != answer
+                    {
+                        // Raw grants may distinguish the two worlds indirectly.
+                        // A failed sufficient test cannot establish a violation.
+                        if !raw.is_empty() {
+                            return None;
+                        }
+                        unauthorized = true;
+                    }
+                }
+                let cell = cells
+                    .entry(base)
+                    .or_default()
+                    .entry(key(&s.trace)?)
+                    .or_insert_with(|| vec![Vec::new(); targets.len()]);
+                for (spans, &(mask, edge)) in cell.iter_mut().zip(&targets) {
+                    let (lo, hi) = state.range(edge);
+                    spans.push((lo + offset(mask), hi + offset(mask)));
+                }
+                Some(())
+            })?;
+        }
         Some(Partition {
             cells,
             unauthorized,
@@ -213,9 +235,9 @@ impl Partition {
     }
 }
 
-fn build(g: &Program, p: &Policy) -> Result<Option<Model>> {
-    let model = Model::build(g, p);
-    if model.as_ref().is_some_and(|m| !m.valid) {
+fn build(g: &Program, p: &Policy, overlap: bool) -> Result<Option<Model>> {
+    let model = Model::build(g, p, overlap);
+    if model.as_ref().is_some_and(|m| m.roots.is_empty()) {
         return Err("empty input domain: inconsistent assumptions".into());
     }
     Ok(model)
@@ -225,8 +247,9 @@ pub(crate) fn verify(
     g: &Program,
     p: &Policy,
     emit: Option<&dyn Fn(String)>,
+    overlap: bool,
 ) -> Result<Option<bool>> {
-    let Some(model) = build(g, p)? else {
+    let Some(model) = build(g, p, overlap)? else {
         return Ok(None);
     };
     let mut work = WORK;
@@ -237,8 +260,8 @@ pub(crate) fn verify(
         if let Some(reason) = partition.violation(s) {
             if let Some(log) = emit {
                 log(format!(
-                    "DENY {} | {reason} | nested sums, no solver",
-                    s.name
+                    "DENY {} | {reason} | {}, no solver",
+                    s.name, model.label
                 ));
             }
             return Ok(Some(false));
@@ -246,8 +269,9 @@ pub(crate) fn verify(
     }
     if let Some(log) = emit {
         log(format!(
-            "VERIFIED | {} inputs | mathematical integers | all declared scopes | nested sums, no solver",
-            p.inputs.len()
+            "VERIFIED | {} inputs | mathematical integers | all declared scopes | {}, no solver",
+            p.inputs.len(),
+            model.label
         ));
     }
     Ok(Some(true))
@@ -259,7 +283,7 @@ pub(super) fn refines(
     prior: &[usize],
     verbose: bool,
 ) -> Result<Option<bool>> {
-    let Some(model) = build(g, p)? else {
+    let Some(model) = build(g, p, true)? else {
         return Ok(None);
     };
     let mut work = WORK;
@@ -276,7 +300,7 @@ pub(super) fn refines(
     if verbose {
         for (s, split) in &decisions {
             let label = if *split { "REFINES" } else { "UNCHANGED" };
-            println!("{label} {} | nested sums, no solver", s.name);
+            println!("{label} {} | {}, no solver", s.name, model.label);
         }
     }
     Ok(Some(decisions.iter().any(|(_, split)| *split)))

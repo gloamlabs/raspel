@@ -21,7 +21,7 @@ export interface Predicate {
 export type Request =
   | { op: "createMachine", config: MachineSession }
   | { op: "admitMachine", config: MachineSession, program: string }
-  | { op: "affine" | "machine" | "nested", policy: string, program: string }
+  | { op: "affine" | "machine" | "nested" | "sums", policy: string, program: string }
   | { op: "verify", config: Policy, program: string }
   | { op: "create" | "advance", config: Session }
   | { op: "admit", config: Session, program: string }
@@ -54,6 +54,12 @@ export class Raspel {
    * This method never reads or updates saved sessions. */
   verifyNested(policy: string, program: string): Promise<boolean> {
     return this.#run({ op: "nested", policy, program })
+  }
+
+  /** Full fixed-input trace of bounded sum comparisons with supported overlaps.
+   * Mathematical integers only. Supply all prior questions on every call. */
+  verifySums(policy: string, program: string): Promise<boolean> {
+    return this.#run({ op: "sums", policy, program })
   }
 
   /** Independent signed 64-bit proof of every intermediate and release. */

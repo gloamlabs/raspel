@@ -1,0 +1,5 @@
+input bonus: Int;
+input fees: Int;
+input base: Int;
+reveal bonus + base >= 30000 to reviewer;
+reveal base + fees >= 23000 to reviewer;

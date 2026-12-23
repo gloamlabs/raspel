@@ -66,6 +66,10 @@ Independent inputs can be factored out if neither assumptions nor observed colum
 
 Under `--math-int`, a [nested sum proof](nested-sums.md) can check thresholds on a payment and the balance containing it without a solver. It projects every reachable transcript onto the protected sum and counts the union of possible integer amounts. A denial reports `support=N` for a violating transcript. This need not be the global minimum.
 
+### Overlapping integer sums
+
+[Two reports sharing base pay](overlapping-sums.md) illustrate the more general method. It finds a column order in which every sum is consecutive, or splits on one small bounded input and combines projections across all its possible values.
+
 ### General symbolic check
 
 For $k\ge2$ a violation exists exactly when one reachable cell can be covered by at most $k-1$ target labels. Choose some legal representative $x$ and make its own target value the first label. The solver searches for

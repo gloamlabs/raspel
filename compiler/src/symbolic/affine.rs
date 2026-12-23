@@ -132,7 +132,7 @@ impl Forms {
 // earlier pivot. Scaling a basis row by a nonzero rational is harmless;
 // never rescale a program register before all its arithmetic uses.
 #[derive(Clone, Default)]
-struct Basis(Vec<(usize, Row)>);
+pub(super) struct Basis(Vec<(usize, Row)>);
 
 fn primitive(row: &mut Row) -> Option<()> {
     let mut g = 0u128;
@@ -172,11 +172,11 @@ impl Basis {
         Some(row)
     }
 
-    fn contains(&self, input: &[i128], work: &mut usize) -> Option<bool> {
+    pub(super) fn contains(&self, input: &[i128], work: &mut usize) -> Option<bool> {
         Some(self.reduce(input, work)?.iter().all(|&x| x == 0))
     }
 
-    fn insert(&mut self, input: &[i128], work: &mut usize) -> Option<()> {
+    pub(super) fn insert(&mut self, input: &[i128], work: &mut usize) -> Option<()> {
         let mut row = self.reduce(input, work)?;
         if let Some(p) = row.iter().position(|&x| x != 0) {
             primitive(&mut row)?;

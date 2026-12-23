@@ -129,13 +129,24 @@ impl Checker {
     /// Check a complete transcript of predicates over nested, bounded sums.
     /// Never calls a solver. Unsupported cases and exhausted limits are errors.
     pub fn check_nested(&self, source: &str) -> Result<Verdict> {
+        self.check_sum_mode(source, false)
+    }
+
+    /// Verify a complete bounded sum transcript, including supported overlaps.
+    /// This never calls a solver. An unsupported proof returns an error.
+    pub fn check_sums(&self, source: &str) -> Result<Verdict> {
+        self.check_sum_mode(source, true)
+    }
+
+    fn check_sum_mode(&self, source: &str, overlap: bool) -> Result<Verdict> {
         if self.integers != Integers::Mathematical {
-            return Err("nested sums require mathematical integers".into());
+            return Err("sum proofs require mathematical integers".into());
         }
         let joint = self.link(source)?;
-        match symbolic::nested::verify(&joint.graph, &joint.contract, None)? {
+        match symbolic::nested::verify(&joint.graph, &joint.contract, None, overlap)? {
             Some(true) => Ok(Verdict::Verified),
             Some(false) => Ok(Verdict::Denied),
+            None if overlap => Err("outside sum proof fragment or resource limits".into()),
             None => Err("outside nested sum fragment or resource limits".into()),
         }
     }
