@@ -17,8 +17,13 @@ use std::collections::BTreeMap;
 const MAX_INPUTS: usize = 64;
 // Products of intervals visited, times summed sets, for all scopes.
 const MAX_WORK: usize = 16_000_000;
-// Answers and ranges kept per scope, so memory stays bounded as well as time.
-const MAX_STORED: usize = 8_000_000;
+// Bytes of answers and ranges kept per scope (a rough upper estimate of what
+// the maps and lists allocate), so memory stays bounded as well as time.
+const MAX_STORED: usize = 256 << 20;
+// Estimated bytes for a map entry and a list, besides their contents.
+const ENTRY_BYTES: usize = 96;
+const LIST_BYTES: usize = 24;
+const SPAN_BYTES: usize = std::mem::size_of::<Span>();
 
 /// Coefficients over policy input positions, plus a constant.
 #[derive(Clone, Default)]
@@ -565,12 +570,16 @@ pub(crate) fn verify(
         };
         let mut cells: BTreeMap<(Key, Key), Vec<Vec<Span>>> = BTreeMap::new();
         let mut stored = MAX_STORED;
-        let cost = known.len() + trace.len() + targets.len() + 1;
+        // A new cell: its entry, two keys, and a list per target with room
+        // for four ranges. A range added later may double its list.
+        let new_cell = ENTRY_BYTES
+            + 2 * LIST_BYTES
+            + known.len()
+            + trace.len()
+            + LIST_BYTES
+            + targets.len() * (LIST_BYTES + 4 * SPAN_BYTES);
+        let added = targets.len() * 2 * SPAN_BYTES;
         let done = products(&model, &mut work, |choice, spans| {
-            let Some(left) = stored.checked_sub(cost) else {
-                return false;
-            };
-            stored = left;
             let key = |ids: &[usize]| -> Key {
                 ids.iter()
                     .map(|&k| {
@@ -579,8 +588,18 @@ pub(crate) fn verify(
                     })
                     .collect()
             };
+            let id = (key(&known), key(&trace));
+            let cost = if cells.contains_key(&id) {
+                added
+            } else {
+                new_cell
+            };
+            let Some(left) = stored.checked_sub(cost) else {
+                return false;
+            };
+            stored = left;
             let entry = cells
-                .entry((key(&known), key(&trace)))
+                .entry(id)
                 .or_insert_with(|| vec![Vec::new(); targets.len()]);
             for (i, &(set, _, _)) in targets.iter().enumerate() {
                 entry[i].push(spans[set]);
@@ -662,12 +681,8 @@ pub(crate) fn refines(
         let mut seen: BTreeMap<Key, Key> = BTreeMap::new();
         let mut adds = false;
         let mut stored = MAX_STORED;
-        let cost = before.len() + after.len() + 1;
+        let new_entry = ENTRY_BYTES + 2 * LIST_BYTES + before.len() + after.len();
         let done = products(&model, &mut work, |choice, _| {
-            let Some(left) = stored.checked_sub(cost) else {
-                return false;
-            };
-            stored = left;
             let key = |ids: &[usize]| -> Key {
                 ids.iter()
                     .map(|&k| {
@@ -681,6 +696,10 @@ pub(crate) fn refines(
                 Some(old) if *old != a => adds = true,
                 Some(_) => {}
                 None => {
+                    let Some(left) = stored.checked_sub(new_entry) else {
+                        return false;
+                    };
+                    stored = left;
                     seen.insert(b, a);
                 }
             }
