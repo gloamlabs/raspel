@@ -179,3 +179,32 @@ pub(crate) fn driver(args: &[String]) -> Result<bool> {
     }
     Ok(true)
 }
+
+/// Replay externally computed observation columns in one session. Each line
+/// contains the observer followed by one opaque label per declared world.
+/// Never print labels, including in diagnostics.
+pub(crate) fn trace(policy: &str, input: impl std::io::BufRead) -> Result<bool> {
+    let mut session = WeightedSession::new(policy)?;
+    let mut seen = false;
+    for (index, line) in input.lines().enumerate() {
+        let step = index + 1;
+        let error = || format!("invalid observation at step {step}");
+        let line = line.map_err(|_| error())?;
+        let mut fields = line.split_whitespace();
+        let observer = fields.next().ok_or_else(error)?;
+        let labels: Vec<_> = fields.collect();
+        let verdict = session
+            .admit_column(&labels, &[observer])
+            .map_err(|_| error())?;
+        if verdict == Verdict::Denied {
+            println!("DENY step {step}");
+            return Ok(false);
+        }
+        println!("PASS step {step}");
+        seen = true;
+    }
+    if !seen {
+        return Err("expected at least one observation".into());
+    }
+    Ok(true)
+}

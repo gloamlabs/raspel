@@ -119,3 +119,42 @@ compares the two decisions on 10,500 small cell configurations.
 
 Thanks to [Cyril](https://github.com/gloamlabs/raspel/pull/22) for proposing
 the policy and contamination model.
+
+## Checking measured metadata across releases
+
+Use `weighted-trace` when a host computes observable labels, such as a
+request length paired with a response length. Each input line has one
+individual observer followed by exactly one whitespace-free label per
+world, in declaration order. Model silence explicitly with a distinct
+label. Keep equal labels exactly where the observations are indistinguishable
+to the observer. The checker uses one in-memory weighted session for the
+whole stream, including affected coalitions.
+
+For example, consider four equally likely worlds with two visits. The
+sensitive fact is whether the request size changes.
+
+```sh
+tmp=$(mktemp -d)
+cat >"$tmp/size.rsp" <<'POLICY'
+worlds       ss sl ls ll
+weights      1  1  1  1
+view change  0  1  1  0
+view sizes   a  b  c  d
+observer server budget 2
+  allow sizes
+  max_lift change 1
+POLICY
+printf '%s\n' 'server S S L L' 'server S L S L' |
+  compiler/target/release/raspelc weighted-trace "$tmp/size.rsp"
+```
+
+Either visit alone leaves the probability of change at one half. Together
+the two sizes determine it, so the second step is denied. Two constant
+columns pass. This checks only the modeled observations and weights.
+Include timing, retries or other distinguishable events in the labels
+when they matter. Do not supply observations from just one actual user.
+
+The command prints step decisions without the labels. It exits with 0
+on success, 1 at the first denial and 2 on invalid input. A new invocation
+starts a new history. To gate a running application, keep a live
+`WeightedSession` and check proposed metadata before sending it.

@@ -672,6 +672,7 @@ fn diagnostic(path: &str, source: &str, message: String) -> String {
 const USAGE: &str = "usage: raspelc prove [--math-int | --no-solver] POLICY.rpl PROGRAM.ras
        raspelc lift POLICY.rpl PROGRAM.ras ...
        raspelc weighted POLICY.rsp VIEW OBSERVER [VIEW OBSERVER ...]
+       raspelc weighted-trace POLICY.rsp < OBSERVATIONS
        raspelc certify [--lift | --analysis] POLICY.rpl PROGRAM.ras -o NEW_DIR
        raspelc build [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT
        raspelc object [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.o
@@ -703,6 +704,12 @@ fn driver(args: &[String]) -> Result<bool> {
     if let [cmd, rest @ ..] = args {
         if cmd == "lift" {
             return symbolic::local::lift::driver(rest);
+        }
+        if cmd == "weighted-trace" {
+            let [path] = rest else {
+                return Err(USAGE.into());
+            };
+            return weighted::trace(&read(path)?, std::io::stdin().lock());
         }
         if cmd == "weighted" {
             return weighted::driver(rest);

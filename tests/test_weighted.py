@@ -61,3 +61,33 @@ class WeightedCLI(TestCase):
             steps = [("x", "a"), ("x", "a"), ("y", "b")]
             outcomes.add(self.check_sequence("\n".join(source), steps))
         self.assertEqual(outcomes, {("PASS", 3), ("DENY", 1), ("DENY", 3)})
+
+    def test_trace_composes_metadata_across_recipients(self):
+        self.path.write_text("""worlds a b c d
+weights 1 1 1 1
+view secret 0 1 1 0
+view full a b c d
+observer left budget 2
+allow full
+observer right budget 2
+allow full
+coalition both left right budget 2
+allow full
+max_lift secret 1
+""")
+        first = "left small small large large\n"
+        second = "right small large small large\n"
+        for trace, code, output in [
+            (first + first, 0, "PASS step 1\nPASS step 2\n"),
+            (second, 0, "PASS step 1\n"),
+            (first + second, 1, "PASS step 1\nDENY step 2\n"),
+            ("", 2, ""),
+            ("left small large\n", 2, ""),
+            ("unknown small small large large\n", 2, ""),
+            (first + "\n", 2, "PASS step 1\n"),
+        ]:
+            result = subprocess.run([self.compiler, "weighted-trace", self.path],
+                                    text=True, capture_output=True, input=trace, timeout=10)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(result.stdout, output)
+            self.assertNotIn("small", result.stderr)
